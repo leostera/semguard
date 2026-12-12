@@ -483,7 +483,7 @@ impl File<'_, '_> {
             let id = id::declaration(&path, wanted);
             self.by_id
                 .get(&id)
-                .and_then(|&ix| self.declarations[ix].parent.is_none().then(|| id))
+                .and_then(|&ix| self.declarations[ix].parent.is_none().then_some(id))
         };
         let exported = declared(&local).or_else(|| declared(&name));
         let alias = id::declaration(&path, &name);

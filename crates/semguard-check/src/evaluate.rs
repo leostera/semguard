@@ -226,10 +226,7 @@ impl Store {
             .map(|found| found.into_iter().map(|(_, bindings)| bindings).collect())
     }
 
-    pub(crate) fn answers_by_query(
-        &self,
-        rule: &Rule,
-    ) -> Result<Vec<(usize, Vec<(String, Binding)>)>, EvalError> {
+    pub(crate) fn answers_by_query(&self, rule: &Rule) -> Result<QueryBindings, EvalError> {
         let failed = |source| EvalError {
             rule: rule.name.clone(),
             source,
@@ -264,11 +261,13 @@ impl Store {
     }
 }
 
+pub(crate) type QueryBindings = Vec<(usize, Vec<(String, Binding)>)>;
+
 fn answers<S: FactStore + Sync>(
     environment: &DatafoxEnvironment,
     store: &S,
     rule: &Rule,
-) -> Result<Vec<(usize, Vec<(String, Binding)>)>, datafox::Error> {
+) -> Result<QueryBindings, datafox::Error> {
     let config = DatafoxConfig::new(store).with_environment(environment.clone());
     let client = DatafoxClient::new(config)?;
     let mut seen = FxHashSet::default();

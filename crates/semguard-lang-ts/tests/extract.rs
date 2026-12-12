@@ -611,18 +611,18 @@ fn granular_extraction_skips_unneeded_syntax_and_core_groups() {
         "app.ts",
         &text,
     );
-    assert!(!facts.get("ts:expr").is_empty());
-    assert!(!facts.get("ts:argument").is_empty());
-    assert!(!facts.get("ts:import").is_empty());
+    assert_ne!(facts.get("ts:expr").len(), 0);
+    assert_ne!(facts.get("ts:argument").len(), 0);
+    assert_ne!(facts.get("ts:import").len(), 0);
     // Unrequested syntax and core groups are skipped.
-    assert!(facts.get("ts:node").is_empty());
-    assert!(facts.get("ts:comment").is_empty());
-    assert!(facts.get("ts:type").is_empty());
-    assert!(facts.get("ts:statement").is_empty());
-    assert!(facts.get("ts:identifier").is_empty());
-    assert!(facts.get("ts:source_span").is_empty());
-    assert!(facts.get("ref").is_empty());
-    assert!(facts.get("ts:method_call").is_empty());
+    assert_eq!(facts.get("ts:node").len(), 0);
+    assert_eq!(facts.get("ts:comment").len(), 0);
+    assert_eq!(facts.get("ts:type").len(), 0);
+    assert_eq!(facts.get("ts:statement").len(), 0);
+    assert_eq!(facts.get("ts:identifier").len(), 0);
+    assert_eq!(facts.get("ts:source_span").len(), 0);
+    assert_eq!(facts.get("ref").len(), 0);
+    assert_eq!(facts.get("ts:method_call").len(), 0);
 }
 
 #[test]
@@ -649,10 +649,6 @@ fn vue_sfc_extracts_scripts_and_template_with_real_lines_and_spans() {
              const msg = greet();\n\
              </script>\n",
         ),
-        (
-            "src/Empty.vue",
-            "<template><div /></template>\n<style>.x {}</style>\n",
-        ),
     ]);
     let imports = Imports::new(tmp.path());
     let card_text = std::fs::read_to_string(tmp.path().join("src/Card.vue")).unwrap();
@@ -664,11 +660,7 @@ fn vue_sfc_extracts_scripts_and_template_with_real_lines_and_spans() {
         "src/Card.vue",
         &card_text,
     );
-    assert!(
-        facts.get("ts:parse_error").is_empty(),
-        "{:?}",
-        facts.get("ts:parse_error")
-    );
+    assert_eq!(facts.get("ts:parse_error").len(), 0);
     assert!(
         facts.get("ts:import").iter().any(|row| matches!(
             row.as_slice(),
@@ -695,7 +687,6 @@ fn vue_sfc_extracts_scripts_and_template_with_real_lines_and_spans() {
         "{:?}",
         facts.get("vue:tag")
     );
-    // Spans in ts:source_span map to real byte offsets in the .vue file.
     let greet_span = facts
         .get("ts:expr")
         .iter()
@@ -717,7 +708,7 @@ fn vue_sfc_extracts_scripts_and_template_with_real_lines_and_spans() {
                         FactValue::Int(start),
                         FactValue::Int(end),
                     ] if k.as_ref() == "ts:expr" && sid == id => {
-                        Some((*start as usize)..(*end as usize))
+                        Some(usize::try_from(*start).unwrap()..usize::try_from(*end).unwrap())
                     }
                     _ => None,
                 }),
@@ -725,18 +716,24 @@ fn vue_sfc_extracts_scripts_and_template_with_real_lines_and_spans() {
         })
         .unwrap();
     assert_eq!(&card_text[greet_span], "greet()");
+}
 
-    // Template-only Vue files produce no parse errors.
+#[test]
+fn template_only_vue_sfc_produces_no_parse_errors() {
+    let tmp = project(&[(
+        "src/Empty.vue",
+        "<template><div /></template>\n<style>.x {}</style>\n",
+    )]);
     let empty_text = std::fs::read_to_string(tmp.path().join("src/Empty.vue")).unwrap();
     let empty_facts = extract(
-        &imports,
+        &Imports::new(tmp.path()),
         semguard_lang_ts::Extraction {
             syntax: semguard_lang_ts::Syntax::Wanted,
         },
         "src/Empty.vue",
         &empty_text,
     );
-    assert!(empty_facts.get("ts:parse_error").is_empty());
+    assert_eq!(empty_facts.get("ts:parse_error").len(), 0);
     assert!(
         empty_facts.get("vue:tag").iter().any(|row| matches!(
             row.as_slice(),

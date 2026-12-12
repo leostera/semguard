@@ -220,7 +220,7 @@ impl SyntaxGroups {
                 | "ts:return" | "ts:switch" => g.bindings = true,
                 "ts:expr" | "ts:expr_node" | "ts:template_part" | "ts:operand" | "ts:argument"
                 | "ts:names" | "ts:property" | "ts:spread" | "ts:expr_type" | "ts:assigned" => {
-                    g.values = true
+                    g.values = true;
                 }
                 "ts:type" | "ts:type_part" | "ts:type_member" | "ts:type_index"
                 | "ts:type_names" | "ts:alias" | "ts:type_param" | "ts:type_bound"

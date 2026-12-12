@@ -423,7 +423,6 @@ fn targets(
         .and_then(toml::Value::as_table)
         .and_then(|pkg| pkg.get("build"))
     {
-        Some(toml::Value::Boolean(false)) => {}
         Some(toml::Value::String(custom)) => {
             add(TargetKind::Build, package, dir.join(custom));
         }

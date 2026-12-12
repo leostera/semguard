@@ -45,6 +45,7 @@ pub struct Extracted {
 ///
 /// # Errors
 /// If a rule can't be evaluated.
+#[allow(clippy::implicit_hasher)]
 pub fn in_memory(
     root: &Path,
     walk: &Walk,
@@ -173,6 +174,7 @@ pub fn check_files(
 ///
 /// # Errors
 /// If a per-file rule fails to evaluate.
+#[allow(clippy::implicit_hasher)]
 pub fn sync(
     cache: &FileCache,
     root: &Path,
