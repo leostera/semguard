@@ -73,7 +73,7 @@ fn write_config(root: &Path) -> crate::Result<()> {
         println!("{} exists; left as it is.", path.display());
         return Ok(());
     }
-    let languages = Languages::detect(root, &Inputs::new());
+    let languages = Languages::detect_nested(root, &Inputs::new());
     let packs = packs_for(languages);
     std::fs::write(&path, config(&packs))?;
     println!(
@@ -81,6 +81,14 @@ fn write_config(root: &Path) -> crate::Result<()> {
         path.display(),
         packs.join(", ")
     );
+    if languages.is_empty() {
+        eprintln!(
+            "warning: no language manifests found under {}; only `structure` was enabled. \
+             Add language packs to `[rules].packs` in {} (`semguard rules --packs` lists them).",
+            root.display(),
+            path.display(),
+        );
+    }
     println!(
         "`semguard baseline` accepts what they find now; `semguard check` holds changes to them."
     );

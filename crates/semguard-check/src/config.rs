@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use rustc_hash::FxHashMap;
-use semguard_cache::Inputs;
+use semguard_cache::walk::IgnoreFiles;
+use semguard_cache::{Inputs, Kind};
 use serde::Deserialize;
 
 use crate::severity::Severity;
@@ -137,10 +138,89 @@ impl Languages {
         }
     }
 
+    /// Whether no language is enabled.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        !self.rust
+            && !self.typescript
+            && !self.swift
+            && !self.csharp
+            && !self.python
+            && self.grammars.iter().next().is_none()
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.rust |= other.rust;
+        self.typescript |= other.typescript;
+        self.swift |= other.swift;
+        self.csharp |= other.csharp;
+        self.python |= other.python;
+        for grammar in other.grammars.iter() {
+            self.grammars.insert(grammar);
+        }
+    }
+
     /// Languages inferred from manifests at `root`.
     #[must_use]
     pub fn detect(root: &Path, inputs: &Inputs) -> Self {
-        let entries = inputs.entries(root).unwrap_or_default();
+        Self::detect_dir(root, inputs)
+    }
+
+    /// Languages inferred from manifests at `root` and in subdirectories up to depth 3,
+    /// honoring `.gitignore` and skipping dependency/build directories. Used by
+    /// `semguard init` so polyglot monorepos with no root manifest still detect their
+    /// language packs.
+    #[must_use]
+    pub fn detect_nested(root: &Path, inputs: &Inputs) -> Self {
+        const MAX_DEPTH: usize = 3;
+        const SKIPPED: &[&str] = &[
+            "node_modules",
+            "target",
+            "dist",
+            "build",
+            "venv",
+            ".venv",
+            ".next",
+            "__pycache__",
+            "vendor",
+        ];
+        let ignores = IgnoreFiles::new(root, inputs);
+        let mut found = Self::default();
+        let mut stack: Vec<(PathBuf, String, usize)> = vec![(root.to_path_buf(), String::new(), 0)];
+        while let Some((dir, rel, depth)) = stack.pop() {
+            found.merge(Self::detect_dir(&dir, inputs));
+            if depth >= MAX_DEPTH {
+                continue;
+            }
+            let Ok(entries) = inputs.entries(&dir) else {
+                continue;
+            };
+            for (path, kind) in entries.iter() {
+                if *kind != Kind::Dir {
+                    continue;
+                }
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if name.starts_with('.') || SKIPPED.contains(&name) {
+                    continue;
+                }
+                let child_rel = if rel.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{rel}/{name}")
+                };
+                if ignores.excludes(&child_rel, Kind::Dir) {
+                    continue;
+                }
+                stack.push((path.clone(), child_rel, depth + 1));
+            }
+        }
+        found
+    }
+
+    fn detect_dir(dir: &Path, inputs: &Inputs) -> Self {
+        let entries = inputs.entries(dir).unwrap_or_default();
         let has = |name: &str, extensions: &[&str]| {
             entries.iter().any(|(path, _)| {
                 path.file_name().is_some_and(|file| file == name)
@@ -157,12 +237,12 @@ impl Languages {
         };
         let has_manifest = |name: &str| {
             name.strip_prefix("*.")
-                .map_or_else(|| inputs.is_file(&root.join(name)), has_ext)
+                .map_or_else(|| inputs.is_file(&dir.join(name)), has_ext)
         };
         Self {
-            rust: inputs.is_file(&root.join("Cargo.toml")),
-            typescript: inputs.is_file(&root.join("package.json"))
-                || inputs.is_file(&root.join("tsconfig.json")),
+            rust: inputs.is_file(&dir.join("Cargo.toml")),
+            typescript: inputs.is_file(&dir.join("package.json"))
+                || inputs.is_file(&dir.join("tsconfig.json")),
             swift: has("Package.swift", &["xcodeproj", "xcworkspace"]),
             csharp: has("Directory.Build.props", &["sln", "slnx", "csproj"]),
             python: [
@@ -172,7 +252,7 @@ impl Languages {
                 "requirements.txt",
             ]
             .iter()
-            .any(|name| inputs.is_file(&root.join(name))),
+            .any(|name| inputs.is_file(&dir.join(name))),
             grammars: Grammar::ALL
                 .iter()
                 .copied()

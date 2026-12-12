@@ -55,6 +55,12 @@ fn footer(out: &mut String, report: &Report, served: Option<&Served>) {
             "No {many} from {rules}, in {took} ({}).",
             plural(report.files.total(), "file", "files")
         );
+        if report.files.total() == 0 {
+            let _ = writeln!(
+                out,
+                "warning: 0 files were indexed; check `[rules].packs` or `[project].languages` in semguard.toml."
+            );
+        }
     } else {
         let _ = writeln!(
             out,

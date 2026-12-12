@@ -408,3 +408,47 @@ fn check_without_config_runs_all_packs() {
     assert!(stdout.contains("typescript/no-explicit-any"), "{stdout}");
     assert!(stdout.contains("sql/no-delete-without-where"), "{stdout}");
 }
+
+#[test]
+fn init_detects_nested_manifests_and_warns_when_none_found() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = tempfile::tempdir().unwrap();
+
+    write(root, ".gitignore", "ignored/\n");
+    write(root, "app/web/package.json", "{}\n");
+    write(
+        root,
+        "app/backend/pyproject.toml",
+        "[project]\nname = \"api\"\n",
+    );
+    write(root, "supabase/migrations/001.sql", "SELECT 1;\n");
+    write(root, "specs/check.spock", "spec s {}\n");
+    write(root, "ignored/Cargo.toml", "[package]\nname = \"skip\"\n");
+
+    let out = semguard(root, home.path(), &["init"]);
+    assert!(out.status.success(), "{out:?}");
+    let toml = std::fs::read_to_string(root.join("semguard.toml")).unwrap();
+    for pack in ["typescript", "python", "sql", "spock", "structure"] {
+        assert!(
+            toml.contains(&format!("\"{pack}\"")),
+            "missing {pack}: {toml}"
+        );
+    }
+    assert!(
+        !toml.contains("\"rust\""),
+        "gitignored dir should not be detected: {toml}"
+    );
+
+    // An empty directory writes `structure` only and warns loudly on init and 0-file check.
+    let empty = tempfile::tempdir().unwrap();
+    let init = semguard(empty.path(), home.path(), &["init"]);
+    assert!(init.status.success(), "{init:?}");
+    let stderr = String::from_utf8_lossy(&init.stderr);
+    assert!(stderr.contains("no language manifests found"), "{stderr}");
+
+    let check = semguard(empty.path(), home.path(), &["check"]);
+    assert!(check.status.success(), "{check:?}");
+    let stdout = String::from_utf8_lossy(&check.stdout);
+    assert!(stdout.contains("0 files were indexed"), "{stdout}");
+}
