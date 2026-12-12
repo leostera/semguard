@@ -124,7 +124,10 @@ fn parts(cx: &mut Cx<'_, '_>, id: &str, expression: &Expression<'_>) {
             let to = cx.ids.names(cx.scoping, name);
             cx.put("ts:names", &[id, &to]);
         }
-        Expression::TemplateLiteral(t) => operands(cx, id, t.expressions.iter()),
+        Expression::TemplateLiteral(t) => {
+            operands(cx, id, t.expressions.iter());
+            template_parts(cx, id, t);
+        }
         Expression::ArrayExpression(array) => {
             for element in &array.elements {
                 if let ArrayExpressionElement::SpreadElement(spread) = element {
@@ -160,7 +163,10 @@ fn operator_parts(cx: &mut Cx<'_, '_>, id: &str, expression: &Expression<'_>) {
         Expression::SequenceExpression(s) => operands(cx, id, s.expressions.iter()),
         Expression::AwaitExpression(a) => operands(cx, id, [&a.argument]),
         Expression::YieldExpression(y) => operands(cx, id, y.argument.iter()),
-        Expression::TaggedTemplateExpression(t) => operands(cx, id, [&t.tag]),
+        Expression::TaggedTemplateExpression(t) => {
+            operands(cx, id, [&t.tag]);
+            template_parts(cx, id, &t.quasi);
+        }
         Expression::ImportExpression(i) => operands(cx, id, [&i.source]),
         Expression::TSAsExpression(a) => {
             assertion(cx, id, &a.expression, &a.type_annotation);
@@ -326,6 +332,27 @@ fn computed_name(member: &ComputedMemberExpression<'_>) -> String {
 
 fn private_name(member: &PrivateFieldExpression<'_>) -> String {
     format!("#{}", member.field.name)
+}
+
+/// Ordered static segments of a template or tagged template literal, preserving empty
+/// leading, trailing and intermediate segments so indices stay aligned with interpolations.
+fn template_parts(cx: &mut Cx<'_, '_>, id: &str, template: &TemplateLiteral<'_>) {
+    for (at, quasi) in template.quasis.iter().enumerate() {
+        let raw = quasi.value.raw.as_str();
+        let cooked = quasi
+            .value
+            .cooked
+            .as_ref()
+            .map_or_else(|| raw.to_owned(), |cooked| cooked.display().to_string());
+        let at = u32::try_from(at).unwrap_or(u32::MAX);
+        let tuple = vec![
+            cx.out.str(id),
+            at.into(),
+            cx.out.str(&cooked),
+            cx.out.str(raw),
+        ];
+        cx.out.row("ts:template_part", tuple);
+    }
 }
 
 /// A template's text, if it has no expressions; else empty.

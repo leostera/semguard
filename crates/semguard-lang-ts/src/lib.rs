@@ -39,6 +39,7 @@ pub const SYNTAX: &[&str] = &[
     "ts:expr_node",
     "ts:statement_node",
     "ts:expr",
+    "ts:template_part",
     "ts:operand",
     "ts:argument",
     "ts:names",
@@ -143,7 +144,7 @@ pub fn extractor_key() -> String {
 
 /// The extractor's name and version: facts extracted by another version are extracted
 /// again.
-pub const EXTRACTOR: (&str, u32) = ("typescript", 10);
+pub const EXTRACTOR: (&str, u32) = ("typescript", 11);
 
 /// The TypeScript relations. A file's syntax ([`SYNTAX`]) is extracted only for a rule
 /// that reads it.
@@ -192,6 +193,11 @@ pub const RELATIONS: &[Relation] = &[
         "ts:expr",
         &["E", "Within", "Kind", "Text", "File", "Line"],
         "Expression `E`, in the innermost function or the file `Within`. Kinds: `call` and `new` (Text: the callee as written), `member` (the property), `name`, `string` (its value), `template`, `number`, `boolean`, `null`, `regexp`, `bigint`, `this`, `super`, `meta`, `array`, `object`, `function`, `class`, `unary`, `update`, `binary`, `logical` and `assign` (the operator), `conditional`, `sequence`, `await`, `yield`, `tagged_template`, `import`, `as`, `satisfies`, `instantiation`, `jsx`, `spread`. Parentheses, `!` and `?.` are left out.",
+    ),
+    Relation::new(
+        "ts:template_part",
+        &["E", "I", "Text", "Raw"],
+        "Static literal segment `I` (0-based, including empty leading, trailing and intermediate segments) of a `template` or `tagged_template` expression `E`: `Text` is the cooked string (falling back to `Raw` for invalid escapes in tagged templates) and `Raw` is as written.",
     ),
     Relation::new(
         "ts:operand",

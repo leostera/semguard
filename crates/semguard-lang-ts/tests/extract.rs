@@ -500,3 +500,78 @@ fn files_and_type_vs_value_import_kinds_are_project_facts() {
         ]
     );
 }
+
+#[test]
+fn template_parts_preserve_ordered_segments_and_raw_vs_cooked() {
+    let tmp = project(&[(
+        "routes.ts",
+        "export const orders = (id: string) => `/orders/${id}/run`;\n\
+         export const adjacent = (a: string, b: string) => `${a}${b}`;\n\
+         export const escaped = (x: string) => `a\\n${x}\\tb`;\n\
+         export const tagged = (sql: any, id: string) => sql`SELECT * FROM orders WHERE id = ${id}`;\n",
+    )]);
+    let text = std::fs::read_to_string(tmp.path().join("routes.ts")).unwrap();
+    let facts = extract(
+        &Imports::new(tmp.path()),
+        semguard_lang_ts::Extraction {
+            syntax: semguard_lang_ts::Syntax::Wanted,
+        },
+        "routes.ts",
+        &text,
+    );
+    let parts = facts.get("ts:template_part");
+    let has = |idx: i64, cooked: &str, raw: &str| {
+        parts.iter().any(|row| {
+            matches!(
+                row.as_slice(),
+                [
+                    FactValue::Str(_),
+                    FactValue::Int(i),
+                    FactValue::Str(c),
+                    FactValue::Str(r),
+                ] if *i == idx && c.as_ref() == cooked && r.as_ref() == raw
+            )
+        })
+    };
+    assert!(has(0, "/orders/", "/orders/"), "{parts:?}");
+    assert!(has(1, "/run", "/run"), "{parts:?}");
+    // Adjacent substitutions preserve empty leading (0), intermediate (1) and trailing (2) segments.
+    let adjacent_expr = facts
+        .get("ts:expr")
+        .iter()
+        .find_map(|row| match row.as_slice() {
+            [
+                FactValue::Str(id),
+                FactValue::Str(within),
+                FactValue::Str(kind),
+                ..,
+            ] if within.as_ref() == "routes.ts#adjacent" && kind.as_ref() == "template" => {
+                Some(id.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    let adj_parts: Vec<(i64, &str, &str)> = parts
+        .iter()
+        .filter_map(|row| match row.as_slice() {
+            [
+                FactValue::Str(id),
+                FactValue::Int(i),
+                FactValue::Str(c),
+                FactValue::Str(r),
+            ] if *id == adjacent_expr => Some((*i, c.as_ref(), r.as_ref())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(adj_parts, [(0, "", ""), (1, "", ""), (2, "", "")]);
+    assert!(has(0, "a\n", "a\\n"), "{parts:?}");
+    assert!(has(1, "\tb", "\\tb"), "{parts:?}");
+    assert!(
+        has(
+            0,
+            "SELECT * FROM orders WHERE id = ",
+            "SELECT * FROM orders WHERE id = "
+        ),
+        "{parts:?}"
+    );
+}
