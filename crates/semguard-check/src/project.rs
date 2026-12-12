@@ -632,9 +632,11 @@ impl Project {
         }
         let excluded = |path: &str| self.config.excludes(path);
         let skipped = |name: &str| lists.iter().all(|list| list.contains(&name));
+        let include_hidden = |path: &str, is_dir: bool| self.config.allows_hidden(path, is_dir);
         let wanted = semguard_cache::walk::Wanted {
             excluded: &excluded,
             skipped: &skipped,
+            include_hidden: &include_hidden,
         };
         stages.time("walk", || semguard_cache::walk::walk(tree, inputs, &wanted))
     }
@@ -778,7 +780,9 @@ impl Project {
         let excluded = |path: &str| self.config.excludes(path);
         let mut answers: Vec<_> = match language {
             Language::TypeScript if self.config.languages.typescript => {
-                let checked = typescript::check_files(&self.root, &excluded, &checks, inputs)?;
+                let walked = self.walk_repo(&self.root, inputs, &mut Stages::default());
+                let walk = semguard_lang_ts::Walk::from_walked(&walked);
+                let checked = typescript::check_files(&self.root, &walk, &checks, inputs)?;
                 checked
                     .found
                     .into_iter()
@@ -831,9 +835,9 @@ impl Project {
         if !F::is_read(self.config.languages) {
             return Ok(Vec::new());
         }
-        let excluded = |path: &str| self.config.excludes(path);
+        let walked = self.walk_repo(&self.root, inputs, &mut Stages::default());
         let files = FileCache::disabled();
-        let project = semguard_lang::load::<F>(&self.root, &files, &excluded, inputs);
+        let project = semguard_lang::load_walked::<F>(&self.root, &walked, &files, inputs);
         let mut answers = Vec::new();
         for source in &project.sources {
             let found = match source.numbered_facts(&self.root, inputs) {

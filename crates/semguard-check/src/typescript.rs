@@ -88,11 +88,10 @@ pub fn in_memory(
 /// If a rule can't be evaluated.
 pub fn check_files(
     root: &Path,
-    excluded: Excluded<'_>,
+    walk: &Walk,
     checks: &FileChecks<'_>,
     inputs: &Inputs,
 ) -> Result<Checked, EvalError> {
-    let walk = semguard_lang_ts::walk(root, excluded, inputs);
     let imports = Imports::new(root);
     let extraction = checks.extraction();
     let found: Vec<Result<Vec<Vec<Answer>>, EvalError>> = walk

@@ -30,6 +30,7 @@ impl Grammar for Perl {
     const NAME: &'static str = "perl";
     const PREFIX: &'static str = "perl";
     const EXTENSIONS: &'static [&'static str] = &["pm", "perl", "psgi", "t", "pl"];
+    const SHEBANGS: &'static [&'static str] = &["perl"];
     const SKIPPED: &'static [&'static str] = &["blib", "_build", "local", "node_modules", ".git"];
     const SYNTAX: &'static [Relation] = SYNTAX;
     const VERSION: u32 = 1;

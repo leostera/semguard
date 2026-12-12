@@ -16,8 +16,11 @@ pub struct Wanted<'a> {
     /// Paths from the root that aren't looked at (the project's `exclude`s).
     pub excluded: &'a (dyn Fn(&str) -> bool + Sync),
     /// Names of directories never looked in, as `node_modules` or `.build`. Hidden entries
-    /// never are, except [`READ_HIDDEN`]'s.
+    /// never are, except [`READ_HIDDEN`]'s or those matched by `include_hidden`.
     pub skipped: &'a (dyn Fn(&str) -> bool + Sync),
+    /// Hidden entries (files or directories, relative to root; `is_dir` is true for
+    /// directories) explicitly opted into via `files.include`. `.git` is never entered.
+    pub include_hidden: &'a (dyn Fn(&str, bool) -> bool + Sync),
 }
 
 /// The hidden names a walk reads: where CI services keep their pipelines, which are a
@@ -54,7 +57,8 @@ pub fn walk(root: &Path, inputs: &Inputs, wanted: &Wanted<'_>) -> Vec<Walked> {
         path: root.to_path_buf(),
         relative: String::new(),
     };
-    Rules::inherited(&root.path, inputs).map_or_else(Vec::new, |rules| walk.visit(&root, rules))
+    Rules::inherited(&root.path, inputs)
+        .map_or_else(Vec::new, |rules| walk.visit(&root, rules, false))
 }
 
 /// A walk in progress: what it looks for.
@@ -68,7 +72,7 @@ impl Walk<'_> {
     /// The files under `dir`, under the `.gitignore`s around it. Each directory it has is
     /// walked at once, and gives back what it found: none waits on another to add to a
     /// list they share.
-    fn visit(self, dir: &Walked, mut ignores: Rules) -> Vec<Walked> {
+    fn visit(self, dir: &Walked, mut ignores: Rules, in_included_hidden: bool) -> Vec<Walked> {
         let Ok(entries) = self.inputs.entries(&dir.path) else {
             return Vec::new();
         };
@@ -78,20 +82,28 @@ impl Walk<'_> {
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
+            if name == ".git" {
+                continue;
+            }
             let is_dir = *kind == Kind::Dir;
-            if hidden(name) || (is_dir && (self.wanted.skipped)(name)) {
-                continue;
-            }
-            if ignores.matches(path, is_dir) {
-                continue;
-            }
             // An entry's name has no `/`: its path from the root is its directory's, then it.
             let relative = if dir.relative.is_empty() {
                 name.to_owned()
             } else {
                 format!("{}/{name}", dir.relative)
             };
-            if (self.wanted.excluded)(&relative) {
+            let child_included_hidden = if in_included_hidden || hidden(name) {
+                if !(self.wanted.include_hidden)(&relative, is_dir) {
+                    continue;
+                }
+                true
+            } else {
+                if is_dir && (self.wanted.skipped)(name) {
+                    continue;
+                }
+                false
+            };
+            if ignores.matches(path, is_dir) || (self.wanted.excluded)(&relative) {
                 continue;
             }
             let walked = Walked {
@@ -99,14 +111,14 @@ impl Walk<'_> {
                 relative,
             };
             match kind {
-                Kind::Dir => dirs.push(walked),
+                Kind::Dir => dirs.push((walked, child_included_hidden)),
                 Kind::File => files.push(walked),
                 Kind::Missing | Kind::Other => {}
             }
         }
         let below = dirs
             .into_par_iter()
-            .map(|dir| self.visit(&dir, ignores.clone()))
+            .map(|(dir, child_hidden)| self.visit(&dir, ignores.clone(), child_hidden))
             .reduce(Vec::new, |mut found, mut more| {
                 found.append(&mut more);
                 found
@@ -159,6 +171,7 @@ mod tests {
         let wanted = Wanted {
             excluded: &|_| false,
             skipped: &|_| false,
+            include_hidden: &|_, _| false,
         };
         assert_eq!(files(&root, &wanted), ["keep.cs"]);
         assert_eq!(files(&root.join("obj"), &wanted), Vec::<String>::new());
@@ -205,6 +218,7 @@ mod tests {
         let wanted = Wanted {
             excluded: &|path| path.ends_with("skip.rs"),
             skipped: &|name| name == "vendor",
+            include_hidden: &|_, _| false,
         };
         assert_eq!(
             files(root, &wanted),

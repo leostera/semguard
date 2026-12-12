@@ -452,3 +452,97 @@ fn init_detects_nested_manifests_and_warns_when_none_found() {
     let stdout = String::from_utf8_lossy(&check.stdout);
     assert!(stdout.contains("0 files were indexed"), "{stdout}");
 }
+
+#[test]
+fn files_include_shebang_scripts_and_rust_build_rs_are_discovered() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = tempfile::tempdir().unwrap();
+
+    write(
+        root,
+        "semguard.toml",
+        "[files]\ninclude = [\".config/**\", \".agents/hooks/*.sh\"]\n[rules]\npacks = [\"rust\", \"bash\", \"toml\"]\n",
+    );
+    write(
+        root,
+        "Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    write(root, "src/lib.rs", "pub fn ok() {}\n");
+    write(
+        root,
+        "build.rs",
+        "fn main() { println!(\"cargo:rerun-if-changed=build.rs\"); }\n",
+    );
+    write(root, ".config/tool.toml", "[tool]\nname = \"demo\"\n");
+    write(root, ".hidden/secret.toml", "[secret]\nkey = \"nope\"\n");
+    write(
+        root,
+        ".agents/hooks/check.sh",
+        "#!/usr/bin/env bash\necho ok\n",
+    );
+    write(
+        root,
+        "scripts/hooks/pre-commit",
+        "#!/usr/bin/env bash\necho pre-commit\n",
+    );
+
+    let bash_q = semguard(
+        root,
+        home.path(),
+        &["query", "--format", "json", "bash:file(F)"],
+    );
+    assert!(bash_q.status.success(), "{bash_q:?}");
+    let bash_files: Vec<String> = json(&bash_q)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["F"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        bash_files.contains(&"scripts/hooks/pre-commit".to_owned()),
+        "{bash_files:?}"
+    );
+    assert!(
+        bash_files.contains(&".agents/hooks/check.sh".to_owned()),
+        "{bash_files:?}"
+    );
+
+    let toml_q = semguard(
+        root,
+        home.path(),
+        &["query", "--format", "json", "toml:file(F)"],
+    );
+    assert!(toml_q.status.success(), "{toml_q:?}");
+    let toml_files: Vec<String> = json(&toml_q)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["F"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        toml_files.contains(&".config/tool.toml".to_owned()),
+        "{toml_files:?}"
+    );
+    assert!(
+        !toml_files.contains(&".hidden/secret.toml".to_owned()),
+        "{toml_files:?}"
+    );
+
+    let rust_q = semguard(
+        root,
+        home.path(),
+        &["query", "--format", "json", "rust:crate(C, P, K)"],
+    );
+    assert!(rust_q.status.success(), "{rust_q:?}");
+    let crates = json(&rust_q);
+    assert!(
+        crates
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["C"] == "build:app" && row["P"] == "app" && row["K"] == "build"),
+        "{crates}"
+    );
+}

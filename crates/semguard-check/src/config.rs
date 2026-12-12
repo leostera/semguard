@@ -267,6 +267,8 @@ impl Languages {
 struct RawFiles {
     #[serde(default)]
     exclude: Vec<String>,
+    #[serde(default)]
+    include: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -303,6 +305,9 @@ pub struct Config {
     pub severities: FxHashMap<String, Severity>,
     exclude: GlobSet,
     exclude_globs: Vec<String>,
+    include: GlobSet,
+    include_dirs: GlobSet,
+    include_globs: Vec<String>,
 }
 
 impl Config {
@@ -358,20 +363,9 @@ impl Config {
         if raw.project.languages.is_none() {
             add_pack_languages(&mut languages, &raw.rules.packs);
         }
-        let mut builder = GlobSetBuilder::new();
-        for glob in &raw.files.exclude {
-            let parsed = Glob::new(glob).map_err(|source| ConfigError::Glob {
-                path: path.to_path_buf(),
-                glob: glob.clone(),
-                source,
-            })?;
-            builder.add(parsed);
-        }
-        let exclude = builder.build().map_err(|source| ConfigError::Glob {
-            path: path.to_path_buf(),
-            glob: raw.files.exclude.join(", "),
-            source,
-        })?;
+        let exclude = build_globset(&raw.files.exclude, path)?;
+        let include = build_globset(&raw.files.include, path)?;
+        let include_dirs = build_dir_globset(&raw.files.include, path)?;
 
         let mut severities = FxHashMap::default();
         let given = [
@@ -412,6 +406,9 @@ impl Config {
             severities,
             exclude,
             exclude_globs: raw.files.exclude,
+            include,
+            include_dirs,
+            include_globs: raw.files.include,
         })
     }
 
@@ -421,10 +418,30 @@ impl Config {
         self.exclude.is_match(path)
     }
 
+    /// Whether a hidden file or directory at `path` (relative to root) is opted into via
+    /// `files.include`. `.git` is never included.
+    #[must_use]
+    pub fn allows_hidden(&self, path: &str, is_dir: bool) -> bool {
+        if self.include_globs.is_empty() || path == ".git" || path.starts_with(".git/") {
+            return false;
+        }
+        if is_dir {
+            self.include.is_match(path) || self.include_dirs.is_match(path)
+        } else {
+            self.include.is_match(path)
+        }
+    }
+
     /// The `files.exclude` globs, as written.
     #[must_use]
     pub fn exclude_globs(&self) -> &[String] {
         &self.exclude_globs
+    }
+
+    /// The `files.include` globs, as written.
+    #[must_use]
+    pub fn include_globs(&self) -> &[String] {
+        &self.include_globs
     }
 
     /// A rule's severity: `semguard.toml`'s, else an error.
@@ -438,6 +455,50 @@ impl Config {
     pub fn given(&self, rule: &str) -> Option<Severity> {
         self.severities.get(rule).copied()
     }
+}
+
+fn build_globset(globs: &[String], path: &Path) -> Result<GlobSet, ConfigError> {
+    let mut builder = GlobSetBuilder::new();
+    for glob in globs {
+        let parsed = Glob::new(glob).map_err(|source| ConfigError::Glob {
+            path: path.to_path_buf(),
+            glob: glob.clone(),
+            source,
+        })?;
+        builder.add(parsed);
+    }
+    builder.build().map_err(|source| ConfigError::Glob {
+        path: path.to_path_buf(),
+        glob: globs.join(", "),
+        source,
+    })
+}
+
+/// Builds a [`GlobSet`] matching every ancestor directory prefix of `globs` (skipping a
+/// bare `**` prefix so non-matching hidden directories aren't entered indiscriminately).
+fn build_dir_globset(globs: &[String], path: &Path) -> Result<GlobSet, ConfigError> {
+    let mut builder = GlobSetBuilder::new();
+    for glob in globs {
+        let trimmed = glob.trim_end_matches('/');
+        let mut prefix = String::new();
+        for part in trimmed.split('/') {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            if prefix == "**" {
+                continue;
+            }
+            if let Ok(parsed) = Glob::new(&prefix) {
+                builder.add(parsed);
+            }
+        }
+    }
+    builder.build().map_err(|source| ConfigError::Glob {
+        path: path.to_path_buf(),
+        glob: globs.join(", "),
+        source,
+    })
 }
 
 fn is_built(language: &str) -> bool {

@@ -25,6 +25,7 @@ impl Grammar for Zsh {
     const NAME: &'static str = "zsh";
     const PREFIX: &'static str = "zsh";
     const EXTENSIONS: &'static [&'static str] = &["zsh"];
+    const SHEBANGS: &'static [&'static str] = &["zsh"];
     const SKIPPED: &'static [&'static str] = &[".git", "node_modules", "target", "vendor"];
     const SYNTAX: &'static [Relation] = SYNTAX;
     const VERSION: u32 = 1;

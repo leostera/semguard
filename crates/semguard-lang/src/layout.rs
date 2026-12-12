@@ -38,15 +38,17 @@ pub fn layout<F: Frontend>(
     let wanted = Wanted {
         excluded,
         skipped: &skipped,
+        include_hidden: &|_, _| false,
     };
     let walked = walk::walk(root, inputs, &wanted);
-    from_walked::<F>(root, &walked)
+    from_walked::<F>(root, &walked, inputs)
 }
 
 /// Filters a shared repository walk for `F`'s files and markers, respecting `F::SKIPPED`
-/// directory names, and computes what compiles each file.
+/// directory names, and computes what compiles each file. Extensionless files are matched
+/// via their `#!` shebang line when `F::SHEBANGS` is non-empty.
 #[must_use]
-pub fn from_walked<F: Frontend>(root: &Path, walked: &[Walked]) -> Layout {
+pub fn from_walked<F: Frontend>(root: &Path, walked: &[Walked], inputs: &Inputs) -> Layout {
     let mut found: Vec<(String, PathBuf)> = Vec::new();
     let mut markers: Vec<String> = Vec::new();
     for file in walked {
@@ -57,7 +59,13 @@ pub fn from_walked<F: Frontend>(root: &Path, walked: &[Walked]) -> Layout {
         if F::is_marker(base) {
             markers.push(file.relative.clone());
         }
-        if F::reads(&file.relative) {
+        let matched = F::reads(&file.relative)
+            || (!F::SHEBANGS.is_empty()
+                && file.path.extension().is_none()
+                && inputs
+                    .shebang_interpreter(&file.path)
+                    .is_some_and(|interp| F::SHEBANGS.contains(&interp.as_str())));
+        if matched {
             found.push((file.relative.clone(), file.path.clone()));
         }
     }

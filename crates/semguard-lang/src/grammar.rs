@@ -89,6 +89,8 @@ pub trait Grammar: Units + Send + Sync + 'static {
     const PREFIX: &'static str;
     /// The extensions of its files.
     const EXTENSIONS: &'static [&'static str];
+    /// Interpreter basenames matched in `#!` shebang lines on extensionless files.
+    const SHEBANGS: &'static [&'static str] = &[];
     /// Exact filenames (no extension required) read in addition to [`Self::EXTENSIONS`],
     /// such as `Makefile` or `GNUmakefile`.
     const FILENAMES: &'static [&'static str] = &[];
@@ -155,6 +157,7 @@ impl<G: Grammar> Frontend for Sitter<G> {
     const NAME: &'static str = G::NAME;
     const PREFIX: &'static str = G::PREFIX;
     const EXTENSIONS: &'static [&'static str] = G::EXTENSIONS;
+    const SHEBANGS: &'static [&'static str] = G::SHEBANGS;
     const SKIPPED: &'static [&'static str] = G::SKIPPED;
     const SYNTAX: &'static [Relation] = G::SYNTAX;
     const VERSION: u32 = G::VERSION;

@@ -28,6 +28,7 @@ impl Grammar for Bash {
     const NAME: &'static str = "bash";
     const PREFIX: &'static str = "bash";
     const EXTENSIONS: &'static [&'static str] = &["sh", "bash"];
+    const SHEBANGS: &'static [&'static str] = &["sh", "bash", "dash", "ash"];
     const SKIPPED: &'static [&'static str] = &["node_modules", "vendor", "target", ".git"];
     const SYNTAX: &'static [Relation] = SYNTAX;
     const VERSION: u32 = 1;

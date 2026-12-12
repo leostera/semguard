@@ -7,7 +7,7 @@
 
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::io;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -49,6 +49,8 @@ pub enum Look {
     List,
     /// [`Inputs::entries`].
     Entries,
+    /// [`Inputs::shebang_interpreter`].
+    Shebang,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +69,11 @@ enum Seen {
     Entries {
         observation: Observation,
         digest: Digest,
+    },
+    /// The interpreter named by a file's `#!` line, if any.
+    Shebang {
+        observation: Observation,
+        interpreter: Option<String>,
     },
 }
 
@@ -206,6 +213,9 @@ impl Inputs {
                     Seen::Read { digest, .. }
                     | Seen::Listed(digest)
                     | Seen::Entries { digest, .. } => digest.as_ref().to_vec(),
+                    Seen::Shebang { interpreter, .. } => interpreter
+                        .as_deref()
+                        .map_or_else(Vec::new, |s| s.as_bytes().to_vec()),
                 };
                 (path, *look, what)
             })
@@ -267,6 +277,33 @@ impl Inputs {
     pub fn read_to_string(&self, path: &Path) -> io::Result<String> {
         String::from_utf8(self.read(path)?)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+    }
+
+    /// The interpreter basename named by a `#!` shebang on the first line of `path`
+    /// (e.g. `bash` for `#!/usr/bin/env bash` or `sh` for `#!/bin/sh`), reading at most
+    /// 256 bytes and caching the result per path on this [`Inputs`].
+    #[must_use]
+    pub fn shebang_interpreter(&self, path: &Path) -> Option<String> {
+        if let Some(Seen::Shebang { interpreter, .. }) =
+            self.seen.of(path).get(&(path.to_path_buf(), Look::Shebang))
+        {
+            return interpreter.clone();
+        }
+        let Ok(meta) = fs::metadata(path) else {
+            self.kind(path);
+            return None;
+        };
+        let stat = Stat::of(&meta);
+        let interpreter = read_shebang(path);
+        self.record(
+            path,
+            Look::Shebang,
+            Seen::Shebang {
+                observation: Observation::new(stat, self.started),
+                interpreter: interpreter.clone(),
+            },
+        );
+        interpreter
     }
 
     /// That the file at `path` had `stat`, and bytes whose digest is `digest`: for a reader
@@ -415,6 +452,58 @@ fn still(path: &Path, seen: &mut Seen, now: Timestamp) -> bool {
                 }
             }
         },
+        Seen::Shebang {
+            observation,
+            interpreter,
+        } => match fs::metadata(path) {
+            Err(_) => false,
+            Ok(meta) => {
+                let stat = Stat::of(&meta);
+                if observation.holds_for(&stat) {
+                    true
+                } else if read_shebang(path) == *interpreter {
+                    *observation = Observation::new(stat, now);
+                    true
+                } else {
+                    false
+                }
+            }
+        },
+    }
+}
+
+/// Reads up to 256 bytes of `path` and extracts the shebang interpreter basename, if any.
+fn read_shebang(path: &Path) -> Option<String> {
+    let mut file = fs::File::open(path).ok()?;
+    let mut buf = [0u8; 256];
+    let n = file.read(&mut buf).ok()?;
+    parse_shebang(&buf[..n])
+}
+
+/// Parses `#! /usr/bin/env [-S] <interp>` or `#! /bin/<interp>` into `<interp>`.
+fn parse_shebang(bytes: &[u8]) -> Option<String> {
+    if !bytes.starts_with(b"#!") {
+        return None;
+    }
+    let line_end = bytes
+        .iter()
+        .position(|&b| b == b'\n' || b == b'\r')
+        .unwrap_or(bytes.len());
+    let line = std::str::from_utf8(&bytes[2..line_end]).ok()?.trim();
+    let mut parts = line.split_whitespace();
+    let first = parts.next()?;
+    let cmd = first.rsplit('/').next().unwrap_or(first);
+    if cmd == "env" {
+        for arg in parts {
+            if arg.starts_with('-') || arg.contains('=') {
+                continue;
+            }
+            let name = arg.rsplit('/').next().unwrap_or(arg);
+            return (!name.is_empty()).then(|| name.to_owned());
+        }
+        None
+    } else {
+        (!cmd.is_empty()).then(|| cmd.to_owned())
     }
 }
 

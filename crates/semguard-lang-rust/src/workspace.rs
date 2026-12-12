@@ -57,6 +57,7 @@ pub enum TargetKind {
     Test,
     Example,
     Bench,
+    Build,
 }
 
 impl TargetKind {
@@ -68,6 +69,7 @@ impl TargetKind {
             Self::Test => "test",
             Self::Example => "example",
             Self::Bench => "bench",
+            Self::Build => "build",
         }
     }
 }
@@ -415,6 +417,22 @@ fn targets(
             add(kind, &name, root);
         }
     }
+
+    match manifest
+        .get("package")
+        .and_then(toml::Value::as_table)
+        .and_then(|pkg| pkg.get("build"))
+    {
+        Some(toml::Value::Boolean(false)) => {}
+        Some(toml::Value::String(custom)) => {
+            add(TargetKind::Build, package, dir.join(custom));
+        }
+        None | Some(toml::Value::Boolean(true)) => {
+            add(TargetKind::Build, package, dir.join("build.rs"));
+        }
+        _ => {}
+    }
+
     targets
 }
 

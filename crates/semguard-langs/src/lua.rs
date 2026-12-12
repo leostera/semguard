@@ -32,6 +32,7 @@ impl Grammar for Lua {
     const NAME: &'static str = "lua";
     const PREFIX: &'static str = "lua";
     const EXTENSIONS: &'static [&'static str] = &["lua"];
+    const SHEBANGS: &'static [&'static str] = &["lua"];
     const SKIPPED: &'static [&'static str] = &["node_modules", ".git", "luarocks"];
     const SYNTAX: &'static [Relation] = SYNTAX;
     const VERSION: u32 = 1;

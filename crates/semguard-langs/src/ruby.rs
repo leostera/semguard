@@ -28,6 +28,7 @@ impl Grammar for Ruby {
     const NAME: &'static str = "ruby";
     const PREFIX: &'static str = "ruby";
     const EXTENSIONS: &'static [&'static str] = &["rb", "rake", "gemspec"];
+    const SHEBANGS: &'static [&'static str] = &["ruby"];
     const SKIPPED: &'static [&'static str] = &["vendor", "tmp", "log", "node_modules", ".bundle"];
     const SYNTAX: &'static [Relation] = SYNTAX;
     const VERSION: u32 = 1;

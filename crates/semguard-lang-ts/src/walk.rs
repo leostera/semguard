@@ -55,6 +55,7 @@ pub fn walk(root: &Path, excluded: &(dyn Fn(&str) -> bool + Sync), inputs: &Inpu
     let wanted = semguard_cache::walk::Wanted {
         excluded,
         skipped: &|name| SKIPPED.contains(&name),
+        include_hidden: &|_, _| false,
     };
     let walked = semguard_cache::walk::walk(root, inputs, &wanted);
     Walk::from_walked(&walked)

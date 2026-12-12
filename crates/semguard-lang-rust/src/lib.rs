@@ -159,7 +159,7 @@ pub const RELATIONS: &[Relation] = &[
     Relation::new(
         "rust:crate",
         &["C", "Package", "Target"],
-        "Crate `C` is `Package`'s `lib`, `bin`, `test`, `example` or `bench` target.",
+        "Crate `C` is `Package`'s `lib`, `bin`, `test`, `example`, `bench` or `build` target.",
     ),
     Relation::new(
         "rust:visibility",
@@ -769,9 +769,13 @@ fn crate_specs(workspace: &Workspace) -> Vec<(CrateSpec, PathBuf)> {
             let mut externs: FxHashMap<String, Option<usize>> = package
                 .dependencies
                 .iter()
+                .filter(|dep| {
+                    target.kind != TargetKind::Build
+                        || dep.kind == crate::workspace::DependencyKind::Build
+                })
                 .map(|dep| (dep.name.clone(), lib_of.get(dep.package.as_str()).copied()))
                 .collect();
-            if target.kind != TargetKind::Lib
+            if !matches!(target.kind, TargetKind::Lib | TargetKind::Build)
                 && let Some(&lib) = lib_of.get(package.name.as_str())
             {
                 let lib_name = package

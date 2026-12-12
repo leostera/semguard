@@ -12,5 +12,6 @@ prints("std::io::stdout").
 prints("std::io::stderr").
 program(S) :- rust:crate(C, _, bin), within(S, C).
 program(S) :- rust:crate(C, _, example), within(S, C).
+program(S) :- rust:crate(C, _, build), within(S, C).
 ref(From, To, _, File, Line), prints(To), !program(From),
 !within(From, "semguard_server::log"), !test_code(From)

@@ -28,6 +28,7 @@ impl Frontend for Python {
     const NAME: &'static str = "python";
     const PREFIX: &'static str = "py";
     const EXTENSIONS: &'static [&'static str] = &["py"];
+    const SHEBANGS: &'static [&'static str] = &["python", "python3"];
     const SKIPPED: &'static [&'static str] = &[
         "node_modules",
         "__pycache__",

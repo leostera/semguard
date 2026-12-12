@@ -28,6 +28,8 @@ pub trait Frontend: Send + Sync + 'static {
     const PREFIX: &'static str;
     /// The extensions of its files.
     const EXTENSIONS: &'static [&'static str];
+    /// Interpreter basenames matched in `#!` shebang lines on extensionless files.
+    const SHEBANGS: &'static [&'static str] = &[];
     /// Directories that hold what's built or fetched, never a project's own code.
     const SKIPPED: &'static [&'static str];
     /// Its syntax relations, made with [`ast_relations!`].

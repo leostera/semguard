@@ -4,4 +4,4 @@
 % `semguard_cache::Home`, or add to it, instead of reading `std::env` directly.
 % A test's switches (`SEMGUARD_BLESS`) are the test's own.
 ref(From, To, _, File, Line), startsWith(To, "std::env::var"),
-!within(From, "semguard_cache::home"), notStartsWith(From, "test:")
+!within(From, "semguard_cache::home"), notStartsWith(From, "test:"), notStartsWith(From, "build:")

@@ -165,7 +165,7 @@ pub fn load_walked<F: Frontend>(
     cache: &FileCache,
     inputs: &Inputs,
 ) -> Project<F> {
-    let layout = layout::from_walked::<F>(root, walked);
+    let layout = layout::from_walked::<F>(root, walked, inputs);
     load_layout::<F>(layout, cache, inputs)
 }
 
