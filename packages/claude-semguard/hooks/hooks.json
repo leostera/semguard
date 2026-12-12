@@ -21,6 +21,28 @@
           }
         ]
       }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec \"${SEMGUARD_BIN:-semguard}\" hook claude",
+            "timeout": 1
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "exec \"${SEMGUARD_BIN:-semguard}\" hook claude",
+            "timeout": 1
+          }
+        ]
+      }
     ]
   }
 }

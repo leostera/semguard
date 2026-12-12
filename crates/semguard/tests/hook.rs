@@ -302,3 +302,129 @@ fn what_isn_t_a_hook_s_input_is_the_person_s_to_see_and_never_blocks() {
     assert_eq!(output.status.code(), Some(1), "1, not 2, which blocks");
     assert!(String::from_utf8_lossy(&output.stderr).contains("isn't JSON"));
 }
+
+#[test]
+fn subagent_start_and_stop_check_isolated_worktree_without_clobbering_main_session() {
+    let main = tempfile::tempdir().unwrap();
+    let worktree = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    for root in [main.path(), worktree.path()] {
+        write(root, "package.json", "{}\n");
+        write(
+            root,
+            "semguard.toml",
+            "[rules]\npacks = [\"typescript\"]\ndeny = [\"typescript/no-debugger\"]\n",
+        );
+        write(
+            root,
+            "src/a.ts",
+            "export const add = (a: number, b: number) => a + b;\n",
+        );
+    }
+
+    // Main turn starts on main checkout; subagent starts in worktree.
+    assert_eq!(
+        answer(&hook(home.path(), &event("UserPromptSubmit", main.path()))),
+        None
+    );
+    let sub_start = json!({
+        "hook_event_name": "SubagentStart",
+        "session_id": "a-session",
+        "agent_id": "sub-1",
+        "cwd": worktree.path(),
+    })
+    .to_string();
+    assert_eq!(answer(&hook(home.path(), &sub_start)), None);
+
+    // Subagent introduces `debugger;` in the worktree.
+    write(
+        worktree.path(),
+        "src/a.ts",
+        "export const add = (a: number, b: number) => { debugger; return a + b; };\n",
+    );
+    let sub_stop = json!({
+        "hook_event_name": "SubagentStop",
+        "session_id": "a-session",
+        "agent_id": "sub-1",
+        "cwd": worktree.path(),
+    })
+    .to_string();
+    let blocked = answer(&hook(home.path(), &sub_stop)).unwrap();
+    assert_eq!(blocked["decision"], "block");
+    assert!(
+        blocked["reason"]
+            .as_str()
+            .unwrap()
+            .contains("typescript/no-debugger")
+    );
+    // Second SubagentStop after the corrective turn terminates cleanly.
+    assert_eq!(answer(&hook(home.path(), &sub_stop)), None);
+
+    // Main session's baseline stayed intact and catches a main-checkout edit.
+    write(
+        main.path(),
+        "src/a.ts",
+        "export const add = (a: number, b: number) => { debugger; return a + b; };\n",
+    );
+    let main_blocked = answer(&hook(home.path(), &event("Stop", main.path()))).unwrap();
+    assert_eq!(main_blocked["decision"], "block");
+}
+
+#[test]
+fn background_tasks_keep_turn_baseline_across_task_notification() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = tempfile::tempdir().unwrap();
+    write(root, "package.json", "{}\n");
+    write(
+        root,
+        "semguard.toml",
+        "[rules]\npacks = [\"typescript\"]\ndeny = [\"typescript/no-debugger\"]\n",
+    );
+    write(
+        root,
+        "src/a.ts",
+        "export const add = (a: number, b: number) => a + b;\n",
+    );
+
+    // 1. UserPromptSubmit records clean baseline.
+    assert_eq!(
+        answer(&hook(home.path(), &event("UserPromptSubmit", root))),
+        None
+    );
+
+    // 2. Main agent stops while a background subagent is still running: baseline is preserved.
+    let stop_running = json!({
+        "hook_event_name": "Stop",
+        "session_id": "a-session",
+        "cwd": root,
+        "background_tasks": [{"id": "bg-1", "status": "running"}],
+    })
+    .to_string();
+    assert_eq!(answer(&hook(home.path(), &stop_running)), None);
+
+    // 3. Background subagent writes a violation, then Claude Code sends <task-notification>.
+    write(
+        root,
+        "src/a.ts",
+        "export const add = (a: number, b: number) => { debugger; return a + b; };\n",
+    );
+    let task_notif = json!({
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "a-session",
+        "cwd": root,
+        "prompt": "<task-notification>subagent done</task-notification>",
+    })
+    .to_string();
+    assert_eq!(answer(&hook(home.path(), &task_notif)), None);
+
+    // 4. Final Stop catches the violation introduced by the background subagent.
+    let blocked = answer(&hook(home.path(), &event("Stop", root))).unwrap();
+    assert_eq!(blocked["decision"], "block");
+    assert!(
+        blocked["reason"]
+            .as_str()
+            .unwrap()
+            .contains("typescript/no-debugger")
+    );
+}

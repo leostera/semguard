@@ -55,6 +55,15 @@ struct Asked {
     moment: Moment,
     session: String,
     cwd: PathBuf,
+    /// True for a Claude Code `<task-notification>` prompt resuming after a background task.
+    task_notification: bool,
+    /// True when `Stop` reports at least one background task still running.
+    has_running_background_tasks: bool,
+}
+
+#[derive(Deserialize)]
+struct BackgroundTask {
+    status: Option<String>,
 }
 
 /// The fields of a hook's input this reads; agents send more.
@@ -62,23 +71,48 @@ struct Asked {
 struct Input {
     hook_event_name: String,
     session_id: Option<String>,
+    agent_id: Option<String>,
     cwd: Option<PathBuf>,
+    prompt: Option<String>,
+    #[serde(default)]
+    background_tasks: Vec<BackgroundTask>,
 }
 
 /// The agent's JSON, as far as it matters: `None` for an event this doesn't answer.
 fn parse(input: &str) -> Result<Option<Asked>, String> {
     let input: Input =
         serde_json::from_str(input).map_err(|err| format!("the hook's input isn't JSON: {err}"))?;
-    let moment = match input.hook_event_name.as_str() {
-        "UserPromptSubmit" => Moment::Start,
-        "Stop" => Moment::End,
+    let (moment, is_subagent) = match input.hook_event_name.as_str() {
+        "UserPromptSubmit" => (Moment::Start, false),
+        "Stop" => (Moment::End, false),
+        "SubagentStart" => (Moment::Start, true),
+        "SubagentStop" => (Moment::End, true),
         _ => return Ok(None),
     };
     let missing = |name: &str| format!("the hook's input has no `{name}`");
+    let session_id = input.session_id.ok_or_else(|| missing("session_id"))?;
+    let session = match (is_subagent, input.agent_id.as_deref()) {
+        (true, Some(agent_id)) if !agent_id.is_empty() => {
+            format!("{session_id}:agent:{agent_id}")
+        }
+        _ => session_id,
+    };
+    let task_notification = !is_subagent
+        && input
+            .prompt
+            .as_deref()
+            .is_some_and(|p| p.trim_start().starts_with("<task-notification>"));
+    let has_running_background_tasks = !is_subagent
+        && input
+            .background_tasks
+            .iter()
+            .any(|task| task.status.as_deref() == Some("running"));
     Ok(Some(Asked {
         moment,
-        session: input.session_id.ok_or_else(|| missing("session_id"))?,
+        session,
         cwd: input.cwd.ok_or_else(|| missing("cwd"))?,
+        task_notification,
+        has_running_background_tasks,
     }))
 }
 
@@ -173,6 +207,11 @@ fn turn_path(home: &Home, agent: Agent, session: &str) -> PathBuf {
         .join(format!("{name}.json"))
 }
 
+fn read_turn(path: &Path) -> Option<Turn> {
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
 fn take(path: &Path) -> Option<Turn> {
     let bytes = std::fs::read(path).ok()?;
     // Only the stop that consumes this baseline may check or ask the agent to continue.
@@ -236,13 +275,23 @@ pub fn answer(
         return Ok(None);
     };
     let answer = match asked.moment {
-        Moment::Start => start(&path, root, check)?,
-        Moment::End => end(&path, &root, check),
+        Moment::Start => start(&path, root, asked.task_notification, check)?,
+        Moment::End => end(&path, &root, asked.has_running_background_tasks, check),
     };
     Ok(answer.json())
 }
 
-fn start(path: &Path, root: PathBuf, check: &Check<'_>) -> Result<Answer, String> {
+fn start(
+    path: &Path,
+    root: PathBuf,
+    task_notification: bool,
+    check: &Check<'_>,
+) -> Result<Answer, String> {
+    // A `<task-notification>` resumes after a background subagent; keep the pre-task turn
+    // baseline if it is still armed for this project so the subagent's edits are checked.
+    if task_notification && read_turn(path).is_some_and(|turn| turn.root == root) {
+        return Ok(Answer::Nothing);
+    }
     // A host can time out while the checker runs. Never leave an earlier turn armed.
     match std::fs::remove_file(path) {
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.to_string()),
@@ -257,7 +306,7 @@ fn start(path: &Path, root: PathBuf, check: &Check<'_>) -> Result<Answer, String
     Ok(Answer::Nothing)
 }
 
-fn end(path: &Path, root: &Path, check: &Check<'_>) -> Answer {
+fn end(path: &Path, root: &Path, has_running_background_tasks: bool, check: &Check<'_>) -> Answer {
     // Only compare with a turn that started in this project.
     let Some(turn) = take(path).filter(|turn| turn.root == root) else {
         return Answer::Nothing;
@@ -270,6 +319,11 @@ fn end(path: &Path, root: &Path, check: &Check<'_>) -> Answer {
     if found.iter().any(|v| v.severity == Severity::Deny) {
         Answer::Continue(message(&found, &report.rules))
     } else {
+        // If background subagents are still running, keep the baseline armed so the turn
+        // that resumes with their results still checks what they changed.
+        if has_running_background_tasks {
+            let _ = save(path, &turn);
+        }
         Answer::Nothing
     }
 }
