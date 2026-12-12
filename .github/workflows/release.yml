@@ -163,7 +163,10 @@ jobs:
             VERSION_ARGS=(--version "$VERSION")
           fi
           node npm/scripts/stage.mjs --main --out dist/npm "${VERSION_ARGS[@]}"
+          mkdir -p dist/npm/semguard/node_modules/@leostera
+          ln -s "$PWD/dist/npm/semguard-linux-x64" dist/npm/semguard/node_modules/@leostera/semguard-linux-x64
           node dist/npm/semguard/bin/semguard --version
+          rm -rf dist/npm/semguard/node_modules
 
       - uses: actions/upload-artifact@v4
         with:
@@ -189,6 +192,9 @@ jobs:
             echo "NPM_TOKEN secret not set; skipping npm publish (download npm-all artifact to publish locally)."
             exit 0
           fi
+          for dir in dist/npm/semguard-*; do
+            (cd "$dir" && npm publish --access public --provenance)
+          done
           (cd dist/npm/semguard && npm publish --access public --provenance)
           (cd dist/npm/opencode-semguard && npm publish --access public --provenance)
           (cd dist/npm/pi-semguard && npm publish --access public --provenance)

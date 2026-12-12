@@ -6,11 +6,11 @@ const { existsSync } = require("node:fs");
 const { join } = require("node:path");
 
 const PLATFORMS = {
-  "darwin:arm64": ["darwin-arm64", "semguard"],
-  "darwin:x64": ["darwin-x64", "semguard"],
-  "linux:x64": ["linux-x64", "semguard"],
-  "linux:arm64": ["linux-arm64", "semguard"],
-  "win32:x64": ["win32-x64", "semguard.exe"],
+  "darwin:arm64": { pkg: "@leostera/semguard-darwin-arm64", platform: "darwin-arm64", bin: "semguard" },
+  "darwin:x64": { pkg: "@leostera/semguard-darwin-x64", platform: "darwin-x64", bin: "semguard" },
+  "linux:x64": { pkg: "@leostera/semguard-linux-x64", platform: "linux-x64", bin: "semguard" },
+  "linux:arm64": { pkg: "@leostera/semguard-linux-arm64", platform: "linux-arm64", bin: "semguard" },
+  "win32:x64": { pkg: "@leostera/semguard-win32-x64", platform: "win32-x64", bin: "semguard.exe" },
 };
 
 function resolveBinary() {
@@ -28,16 +28,20 @@ function resolveBinary() {
     process.exit(1);
   }
 
-  const binPath = join(__dirname, "..", "vendor", target[0], target[1]);
-  if (!existsSync(binPath)) {
+  try {
+    return require.resolve(`${target.pkg}/bin/${target.bin}`);
+  } catch {
+    const vendorPath = join(__dirname, "..", "vendor", target.platform, target.bin);
+    if (existsSync(vendorPath)) {
+      return vendorPath;
+    }
     console.error(
-      `semguard: bundled binary missing at ${binPath}.\n` +
-        "Reinstall with: npm install -g semguard, or install from source: cargo install semguard"
+      `semguard: platform package ${target.pkg} is not installed.\n` +
+        "Make sure optionalDependencies are enabled (do not pass --no-optional or --omit=optional),\n" +
+        `or install ${target.pkg} explicitly, or install from source: cargo install semguard`
     );
     process.exit(1);
   }
-
-  return binPath;
 }
 
 const bin = resolveBinary();
