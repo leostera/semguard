@@ -338,9 +338,10 @@ fn each_overload_is_a_function_of_its_own() {
 
 #[test]
 fn every_relation_only_syntax_has_is_one_of_the_syntax_facts() {
-    let tmp = project(&[(
-        "src/a.ts",
-        "import { z } from 'zod';\n\
+    let tmp = project(&[
+        (
+            "src/a.ts",
+            "import { z } from 'zod';\n\
          /** The input. */\n\
          export type In = { a?: string; [k: string]: unknown } & Readonly<string[]>;\n\
          type Box<T> = { v: T };\n\
@@ -361,14 +362,27 @@ fn every_relation_only_syntax_has_is_one_of_the_syntax_facts() {
          \x20 }\n\
          \x20 return (() => <T,>(t: T) => t)();\n\
          }\n",
-    )]);
-    let without = extract(
-        &Imports::new(tmp.path()),
+        ),
+        (
+            "src/b.vue",
+            "<template><div class=\"hi\">{{ msg }}</div></template>\n",
+        ),
+    ]);
+    let imports = Imports::new(tmp.path());
+    let mut without = extract(
+        &imports,
         semguard_lang_ts::Extraction::default(),
         "src/a.ts",
         &std::fs::read_to_string(tmp.path().join("src/a.ts")).unwrap(),
     );
-    let with = syntax_of(tmp.path(), "src/a.ts");
+    without.extend(extract(
+        &imports,
+        semguard_lang_ts::Extraction::default(),
+        "src/b.vue",
+        &std::fs::read_to_string(tmp.path().join("src/b.vue")).unwrap(),
+    ));
+    let mut with = syntax_of(tmp.path(), "src/a.ts");
+    with.extend(syntax_of(tmp.path(), "src/b.vue"));
     let only: Vec<&str> = with
         .relations()
         .filter(|(relation, tuples)| !tuples.is_empty() && without.get(relation).is_empty())
@@ -609,4 +623,127 @@ fn granular_extraction_skips_unneeded_syntax_and_core_groups() {
     assert!(facts.get("ts:source_span").is_empty());
     assert!(facts.get("ref").is_empty());
     assert!(facts.get("ts:method_call").is_empty());
+}
+
+#[test]
+fn vue_sfc_extracts_scripts_and_template_with_real_lines_and_spans() {
+    let tmp = project(&[
+        (
+            "src/helper.ts",
+            "export function greet() { return 'hi'; }\n",
+        ),
+        (
+            "src/Card.vue",
+            "<template>\n\
+             \x20 <section class=\"card\">\n\
+             \x20   <Badge @click=\"onClick\">{{ label }}</Badge>\n\
+             \x20 </section>\n\
+             </template>\n\
+             \n\
+             <script lang=\"ts\">\n\
+             export interface Props { label: string }\n\
+             </script>\n\
+             \n\
+             <script setup lang=\"ts\">\n\
+             import { greet } from './helper';\n\
+             const msg = greet();\n\
+             </script>\n",
+        ),
+        (
+            "src/Empty.vue",
+            "<template><div /></template>\n<style>.x {}</style>\n",
+        ),
+    ]);
+    let imports = Imports::new(tmp.path());
+    let card_text = std::fs::read_to_string(tmp.path().join("src/Card.vue")).unwrap();
+    let facts = extract(
+        &imports,
+        semguard_lang_ts::Extraction {
+            syntax: semguard_lang_ts::Syntax::Wanted,
+        },
+        "src/Card.vue",
+        &card_text,
+    );
+    assert!(
+        facts.get("ts:parse_error").is_empty(),
+        "{:?}",
+        facts.get("ts:parse_error")
+    );
+    assert!(
+        facts.get("ts:import").iter().any(|row| matches!(
+            row.as_slice(),
+            [
+                FactValue::Str(file),
+                FactValue::Str(local),
+                FactValue::Str(target),
+                FactValue::Str(name),
+                FactValue::Int(12),
+            ] if file.as_ref() == "src/Card.vue"
+                && local.as_ref() == "greet"
+                && target.as_ref() == "src/helper.ts"
+                && name.as_ref() == "greet"
+        )),
+        "{:?}",
+        facts.get("ts:import")
+    );
+    assert!(
+        facts.get("vue:tag").iter().any(|row| matches!(
+            row.as_slice(),
+            [FactValue::Str(file), FactValue::Str(tag), FactValue::Int(3)]
+                if file.as_ref() == "src/Card.vue" && tag.as_ref() == "Badge"
+        )),
+        "{:?}",
+        facts.get("vue:tag")
+    );
+    // Spans in ts:source_span map to real byte offsets in the .vue file.
+    let greet_span = facts
+        .get("ts:expr")
+        .iter()
+        .find_map(|row| match row.as_slice() {
+            [
+                FactValue::Str(id),
+                _,
+                FactValue::Str(kind),
+                FactValue::Str(name),
+                _,
+                FactValue::Int(13),
+            ] if kind.as_ref() == "call" && name.as_ref() == "greet" => facts
+                .get("ts:source_span")
+                .iter()
+                .find_map(|s| match s.as_slice() {
+                    [
+                        FactValue::Str(k),
+                        FactValue::Str(sid),
+                        FactValue::Int(start),
+                        FactValue::Int(end),
+                    ] if k.as_ref() == "ts:expr" && sid == id => {
+                        Some((*start as usize)..(*end as usize))
+                    }
+                    _ => None,
+                }),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(&card_text[greet_span], "greet()");
+
+    // Template-only Vue files produce no parse errors.
+    let empty_text = std::fs::read_to_string(tmp.path().join("src/Empty.vue")).unwrap();
+    let empty_facts = extract(
+        &imports,
+        semguard_lang_ts::Extraction {
+            syntax: semguard_lang_ts::Syntax::Wanted,
+        },
+        "src/Empty.vue",
+        &empty_text,
+    );
+    assert!(empty_facts.get("ts:parse_error").is_empty());
+    assert!(
+        empty_facts.get("vue:tag").iter().any(|row| matches!(
+            row.as_slice(),
+            [FactValue::Str(file), FactValue::Str(tag), FactValue::Int(1)]
+                if file.as_ref() == "src/Empty.vue" && tag.as_ref() == "div"
+        )),
+        "{:?}",
+        empty_facts.get("vue:tag")
+    );
 }

@@ -29,7 +29,7 @@ pub(crate) fn file(cx: &mut Cx<'_, '_>) {
         .map(|comment| comment.span.start as usize..comment.span.end as usize)
         .collect();
     let ids: Vec<String> = (0..comments.len())
-        .map(|n| format!("{path}~c{n}"))
+        .map(|n| format!("{path}~c{}", cx.comment_offset + n))
         .collect();
     for (comment, (n, id)) in comments.iter().zip(ids.iter().enumerate()) {
         let text = text(

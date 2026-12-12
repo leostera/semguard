@@ -17,6 +17,8 @@ mod statements;
 mod syntax;
 mod types;
 mod values;
+mod vue;
+mod vue_template;
 mod walk;
 
 use semguard_graph::Relation;
@@ -81,6 +83,10 @@ pub const SYNTAX: &[&str] = &[
     "ts:multiline",
     "ts:identifier",
     "ts:repeated",
+    "vue:node",
+    "vue:parent",
+    "vue:node_span",
+    "vue:text",
 ];
 
 /// Relations whose first column names the written subject and whose last two
@@ -117,7 +123,7 @@ const OF_A_FILE: &[&str] = &[
 /// may read it.
 #[must_use]
 pub fn of_a_file(relation: &str) -> bool {
-    relation.starts_with("ts:") || OF_A_FILE.contains(&relation)
+    relation.starts_with("ts:") || relation.starts_with("vue:") || OF_A_FILE.contains(&relation)
 }
 
 /// Which subsets of a file's syntax facts to extract.
@@ -134,6 +140,7 @@ pub struct SyntaxGroups {
     pub type_expansions: bool,
     pub repeated: bool,
     pub source_spans: bool,
+    pub vue_template: bool,
 }
 
 impl SyntaxGroups {
@@ -151,12 +158,13 @@ impl SyntaxGroups {
             type_expansions: true,
             repeated: true,
             source_spans: true,
+            vue_template: true,
         }
     }
 
-    /// Whether any syntax group is enabled.
+    /// Whether any JS/TS script syntax group is enabled.
     #[must_use]
-    pub const fn any(self) -> bool {
+    pub const fn any_script(self) -> bool {
         self.ast
             || self.comments
             || self.identifiers
@@ -166,6 +174,12 @@ impl SyntaxGroups {
             || self.types
             || self.type_expansions
             || self.repeated
+    }
+
+    /// Whether any syntax group is enabled.
+    #[must_use]
+    pub const fn any(self) -> bool {
+        self.any_script() || self.vue_template
     }
 
     /// Whether `Ids` and `Known` are needed for the enabled syntax groups.
@@ -221,6 +235,7 @@ impl SyntaxGroups {
                     g.repeated = true;
                 }
                 "ts:source_span" => g.source_spans = true,
+                "vue:node" | "vue:parent" | "vue:node_span" | "vue:text" => g.vue_template = true,
                 _ => {}
             }
         }
@@ -237,6 +252,7 @@ pub struct CoreGroups {
     pub exports: bool,
     pub references: bool,
     pub method_calls: bool,
+    pub vue_tags: bool,
 }
 
 impl CoreGroups {
@@ -249,6 +265,7 @@ impl CoreGroups {
             exports: true,
             references: true,
             method_calls: true,
+            vue_tags: true,
         }
     }
 
@@ -264,6 +281,7 @@ impl CoreGroups {
             exports: false,
             references: false,
             method_calls: false,
+            vue_tags: false,
         };
         for rel in relations {
             match rel {
@@ -287,6 +305,7 @@ impl CoreGroups {
                     g.imports = true;
                     g.exports = true;
                 }
+                "vue:tag" => g.vue_tags = true,
                 _ => {}
             }
         }
@@ -319,6 +338,7 @@ impl Syntax {
                 type_expansions: false,
                 repeated: false,
                 source_spans: false,
+                vue_template: false,
             },
             Self::Wanted => SyntaxGroups::all(),
             Self::Only(groups) => groups,
@@ -342,7 +362,7 @@ pub fn extractor_key() -> String {
 
 /// The extractor's name and version: facts extracted by another version are extracted
 /// again.
-pub const EXTRACTOR: (&str, u32) = ("typescript", 11);
+pub const EXTRACTOR: (&str, u32) = ("typescript", 12);
 
 /// The TypeScript relations. A file's syntax ([`SYNTAX`]) is extracted only for a rule
 /// that reads it.
@@ -625,5 +645,30 @@ pub const RELATIONS: &[Relation] = &[
         "ts:repeated",
         &["X", "Key"],
         "Expression or type `X` is written, character for character, as another of its file; every one of them has the same `Key`. Names, literals, `this` and keyword types are left out.",
+    ),
+    Relation::new(
+        "vue:tag",
+        &["File", "Tag", "Line"],
+        "`File`'s Vue `<template>` renders a tag named `Tag` as written at `Line`.",
+    ),
+    Relation::new(
+        "vue:node",
+        &["Id", "Kind", "Line", "EndLine", "Children"],
+        "Each syntax tree node in a Vue `<template>`, numbered within the file, with its tree-sitter kind, 1-based start and end lines, and named child count.",
+    ),
+    Relation::new(
+        "vue:parent",
+        &["Id", "Parent"],
+        "Vue template CST node `Id`'s parent node `Parent`.",
+    ),
+    Relation::new(
+        "vue:node_span",
+        &["Id", "Start", "End"],
+        "The byte span (`Start`..`End`) of Vue template CST node `Id` in the file.",
+    ),
+    Relation::new(
+        "vue:text",
+        &["Id", "Text"],
+        "The source text of leaf node `Id` (or an `ERROR` node) in a Vue `<template>`, trimmed of trailing whitespace, when it is on one line (up to 200 bytes).",
     ),
 ];

@@ -369,3 +369,78 @@ fn a_rule_reads_the_facts_in_memory_and_the_database_together() {
         "{found:#?}"
     );
 }
+
+#[test]
+fn vue_single_file_components_are_discovered_and_checked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = tempfile::tempdir().unwrap();
+    write(root, "package.json", "{ \"name\": \"vue-demo\" }\n");
+    write(
+        root,
+        "src/Badge.vue",
+        "<template><span class=\"badge\"><slot /></span></template>\n",
+    );
+    write(
+        root,
+        "src/App.vue",
+        "<template>\n\
+         \x20 <Badge @click=\"run\">Hello</Badge>\n\
+         </template>\n\
+         <script setup lang=\"ts\">\n\
+         import Badge from './Badge.vue';\n\
+         const run = () => { debugger; };\n\
+         </script>\n",
+    );
+    write(
+        root,
+        "semguard.toml",
+        "[rules]\npacks = [\"typescript\"]\ndeny = [\"typescript/no-debugger\"]\n",
+    );
+    write(
+        root,
+        ".semguard/rules/no-click.dl",
+        "% No inline @click handlers in Vue templates.\n\
+         ts:file(File), vue:node(Id, \"directive_value\", Line, _, _), vue:text(Id, \"click\")\n",
+    );
+
+    let out = semguard(root, home.path(), &["check", "--format", "json"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let report = json(&out);
+    let violations = report["violations"].as_array().unwrap();
+    let has_debugger = violations.iter().any(|v| {
+        v["rule"] == "typescript/no-debugger"
+            && v["file"] == "src/App.vue"
+            && v["line"] == 6
+            && v["span"]["snippet"] == "debugger;"
+    });
+    let has_click = violations.iter().any(|v| {
+        v["rule"] == "no-click"
+            && v["file"] == "src/App.vue"
+            && v["line"] == 2
+            && v["span"]["snippet"] == "click"
+    });
+    assert!(has_debugger, "missing debugger violation: {report}");
+    assert!(has_click, "missing vue template violation: {report}");
+
+    // Project-level vue:tag and ts:import resolution to .vue files work in queries.
+    let q = semguard(
+        root,
+        home.path(),
+        &[
+            "query",
+            "--format",
+            "json",
+            "ts:import(File, _, Target, _, _), vue:tag(File, \"Badge\", _)",
+        ],
+    );
+    assert!(q.status.success(), "{q:?}");
+    let rows = json(&q);
+    assert!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["File"] == "src/App.vue" && r["Target"] == "src/Badge.vue"),
+        "{rows}"
+    );
+}

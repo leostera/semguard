@@ -67,32 +67,45 @@ pub(crate) struct Ids {
     given: FxHashMap<String, u32>,
 }
 
+/// Per-file naming counters carried across script blocks in a single file.
+#[derive(Default)]
+pub(crate) struct Counters {
+    pub(crate) counts: FxHashMap<(String, Kind), u32>,
+    pub(crate) given: FxHashMap<String, u32>,
+}
+
 impl Ids {
-    pub(crate) fn empty(path: &str) -> Self {
+    pub(crate) fn empty(path: &str, counters: Counters) -> Self {
         Self {
             known: Known::default(),
             path: path.to_owned(),
             functions: FxHashMap::default(),
             owners: FxHashMap::default(),
             named: FxHashMap::default(),
-            counts: FxHashMap::default(),
+            counts: counters.counts,
             bindings: FxHashMap::default(),
             declarations: FxHashMap::default(),
-            given: FxHashMap::default(),
+            given: counters.given,
         }
     }
 
-    pub(crate) fn new(known: Known, path: &str, nodes: &AstNodes<'_>, scoping: &Scoping) -> Self {
+    pub(crate) fn new(
+        known: Known,
+        path: &str,
+        nodes: &AstNodes<'_>,
+        scoping: &Scoping,
+        counters: Counters,
+    ) -> Self {
         let mut ids = Self {
             known,
             path: path.to_owned(),
             functions: FxHashMap::default(),
             owners: FxHashMap::default(),
             named: FxHashMap::default(),
-            counts: FxHashMap::default(),
+            counts: counters.counts,
             bindings: FxHashMap::default(),
             declarations: FxHashMap::default(),
-            given: FxHashMap::default(),
+            given: counters.given,
         };
         for (id, node) in nodes.iter_enumerated() {
             let parent = nodes.parent_id(id);
@@ -117,6 +130,13 @@ impl Ids {
         ids.name_declarations(nodes);
         ids.name_bindings(nodes, scoping);
         ids
+    }
+
+    pub(crate) fn into_counters(self) -> Counters {
+        Counters {
+            counts: self.counts,
+            given: self.given,
+        }
     }
 
     /// Names, in the order they're written, each declaration of the extraction's and each

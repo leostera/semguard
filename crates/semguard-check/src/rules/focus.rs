@@ -27,7 +27,7 @@ impl Focus {
             Clause::Negated(_) | Clause::Builtin { .. } => None,
         });
         let first = anchors.next()?;
-        if first.relation == "ts:node" && !names_file {
+        if matches!(first.relation.as_str(), "ts:node" | "vue:node") && !names_file {
             return None;
         }
         anchors.all(|other| other == first).then_some(first)
@@ -36,7 +36,7 @@ impl Focus {
     fn in_atom(atom: &Atom) -> Option<Self> {
         let subject = match atom.args.as_slice() {
             [Term::Var(id), _, Term::Var(line), _, _]
-                if atom.predicate == "ts:node" && line == "Line" =>
+                if matches!(atom.predicate.as_str(), "ts:node" | "vue:node") && line == "Line" =>
             {
                 id
             }

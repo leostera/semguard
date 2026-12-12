@@ -15,6 +15,8 @@ pub(crate) struct Cx<'s, 'a> {
     pub(crate) ids: Ids,
     pub(crate) scoping: &'s Scoping,
     pub(crate) nodes: &'s AstNodes<'a>,
+    pub(crate) node_offset: u32,
+    pub(crate) comment_offset: usize,
     source: &'a str,
     source_spans: bool,
 }
@@ -25,6 +27,8 @@ impl<'s, 'a> Cx<'s, 'a> {
         ids: Ids,
         scoping: &'s Scoping,
         nodes: &'s AstNodes<'a>,
+        node_offset: u32,
+        comment_offset: usize,
         source_spans: bool,
     ) -> Self {
         let source = nodes.program().source_text;
@@ -33,9 +37,16 @@ impl<'s, 'a> Cx<'s, 'a> {
             ids,
             scoping,
             nodes,
+            node_offset,
+            comment_offset,
             source,
             source_spans,
         }
+    }
+
+    pub(crate) fn node_id(&self, node: NodeId) -> u32 {
+        self.node_offset
+            .saturating_add(u32::try_from(node.index()).unwrap_or(u32::MAX))
     }
 
     pub(crate) fn id(&mut self, node: NodeId, kind: Kind) -> String {
@@ -90,9 +101,11 @@ impl<'s, 'a> Cx<'s, 'a> {
         {
             let subject = self.out.str(subject);
             let kind = self.out.str(relation);
+            let start = self.out.file_offset(span.start);
+            let end = self.out.file_offset(span.end);
             self.out.row(
                 "ts:source_span",
-                vec![kind, subject, span.start.into(), span.end.into()],
+                vec![kind, subject, start.into(), end.into()],
             );
         }
         let line = self.line(span);
@@ -114,7 +127,7 @@ impl<'s, 'a> Cx<'s, 'a> {
     }
 
     pub(crate) fn node_link(&mut self, relation: &'static str, id: &str, node: NodeId) {
-        let node_id = u32::try_from(node.index()).unwrap_or(u32::MAX);
+        let node_id = self.node_id(node);
         let tuple = vec![self.out.str(id), node_id.into()];
         self.out.row(relation, tuple);
     }

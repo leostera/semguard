@@ -35,7 +35,7 @@ pub struct Imports {
 impl Imports {
     pub fn new(root: &Path) -> Self {
         let extensions = [
-            ".ts", ".tsx", ".d.ts", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json",
+            ".ts", ".tsx", ".d.ts", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".json",
         ];
         let options = ResolveOptions {
             tsconfig: Some(TsconfigDiscovery::Auto),

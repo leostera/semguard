@@ -11,7 +11,7 @@ use semguard_cache::walk::Walked;
 pub const SKIPPED: &[&str] = &["node_modules"];
 
 /// The extensions semguard reads as TypeScript or JavaScript.
-const EXTENSIONS: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
+const EXTENSIONS: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "vue"];
 
 /// Whether `path` is a source semguard reads: by its extension, and not under
 /// `node_modules`.

@@ -20,6 +20,7 @@ pub(crate) enum To {
 pub(crate) struct Out {
     pub(crate) path: Arc<str>,
     lines: Vec<u32>,
+    offset: u32,
     strings: FxHashMap<String, Arc<str>>,
     facts: FactSet,
     deps: rustc_hash::FxHashSet<id::Lifted<String>>,
@@ -36,10 +37,22 @@ impl Out {
         Self {
             path: Arc::from(path),
             lines,
+            offset: 0,
             strings: FxHashMap::default(),
             facts: FactSet::new(),
             deps: rustc_hash::FxHashSet::default(),
         }
+    }
+
+    /// Sets the byte offset of the current parsed slice inside the file (0 for standalone
+    /// JS/TS files, the `<script>` body's byte offset for Vue SFCs).
+    pub(crate) fn set_offset(&mut self, offset: u32) {
+        self.offset = offset;
+    }
+
+    /// Maps a byte offset inside the current parsed slice to its byte offset in the file.
+    pub(crate) fn file_offset(&self, offset: u32) -> u32 {
+        self.offset.saturating_add(offset)
     }
 
     pub(crate) fn path(&self) -> FactValue {
@@ -55,8 +68,9 @@ impl Out {
         FactValue::Str(interned)
     }
 
-    /// The 1-based line of a byte offset.
+    /// The 1-based line of a byte offset in the current parsed slice.
     pub(crate) fn line_of(&self, offset: u32) -> u32 {
+        let offset = self.file_offset(offset);
         let index = self.lines.partition_point(|&start| start <= offset);
         u32::try_from(index).unwrap_or(u32::MAX)
     }

@@ -25,7 +25,7 @@ pub(crate) fn file(cx: &mut Cx<'_, '_>) {
     let mut leading: FxHashMap<u32, Vec<FactValue>> = FxHashMap::default();
     for (n, comment) in comments.iter().enumerate() {
         if comment.is_leading() {
-            let cid = cx.out.str(&format!("{path}~c{n}"));
+            let cid = cx.out.str(&format!("{path}~c{}", cx.comment_offset + n));
             leading.entry(comment.attached_to).or_default().push(cid);
         }
     }
@@ -45,7 +45,7 @@ pub(crate) fn file(cx: &mut Cx<'_, '_>) {
     let mut kind_cache: [Option<FactValue>; 256] = std::array::from_fn(|_| None);
     for (id, node) in cx.nodes.iter_enumerated() {
         let idx = id.index();
-        let node_id = u32::try_from(idx).unwrap_or(u32::MAX);
+        let node_id = cx.node_id(id);
         let kind = node.kind();
         let ty = kind.ty();
         let ty_ix = ty as usize;
@@ -74,12 +74,14 @@ pub(crate) fn file(cx: &mut Cx<'_, '_>) {
                 count.into(),
             ],
         );
+        let start = cx.out.file_offset(span.start);
+        let end = cx.out.file_offset(span.end);
         cx.out.row(
             "ts:node_span",
-            vec![node_id.into(), span.start.into(), span.end.into()],
+            vec![node_id.into(), start.into(), end.into()],
         );
         if idx > 0 {
-            let parent_id = u32::try_from(cx.nodes.parent_id(id).index()).unwrap_or(u32::MAX);
+            let parent_id = cx.node_id(cx.nodes.parent_id(id));
             cx.out
                 .row("ts:parent", vec![node_id.into(), parent_id.into()]);
         }

@@ -17,8 +17,13 @@ fn bytes(focus: &Focus, facts: &FactSet, answer: &Answer) -> Option<Range<usize>
         .iter()
         .find(|(name, _)| *name == focus.subject)?;
     match value {
-        Binding::Int(id) if focus.relation == "ts:node" => {
-            unique_span(facts.get("ts:node_span"), |row| {
+        Binding::Int(id) if matches!(focus.relation.as_str(), "ts:node" | "vue:node") => {
+            let spans = if focus.relation == "vue:node" {
+                "vue:node_span"
+            } else {
+                "ts:node_span"
+            };
+            unique_span(facts.get(spans), |row| {
                 let [FactValue::Int(node), ..] = row else {
                     return Ordering::Less;
                 };

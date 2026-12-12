@@ -49,7 +49,7 @@ impl<'a> Repeats<'a> {
 
     /// The facts of what's written more than once, each way of writing it keyed by the
     /// file and its first place in it: `src/a.ts~r3`.
-    pub(crate) fn put(self, cx: &mut Cx<'_, '_>) {
+    pub(crate) fn put(self, cx: &mut Cx<'_, '_>, offset: usize) -> usize {
         let mut repeated: Vec<Vec<(u32, String)>> = self
             .expressions
             .into_values()
@@ -58,11 +58,13 @@ impl<'a> Repeats<'a> {
             .collect();
         repeated.sort_unstable_by_key(|written| written[0].0);
         let path = cx.ids.path().to_owned();
+        let count = repeated.len();
         for (n, written) in repeated.iter().enumerate() {
-            let key = format!("{path}~r{n}");
+            let key = format!("{path}~r{}", offset + n);
             for (_, id) in written {
                 cx.put("ts:repeated", &[id, &key]);
             }
         }
+        count
     }
 }

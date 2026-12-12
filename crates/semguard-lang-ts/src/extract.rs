@@ -75,16 +75,57 @@ pub fn extract_with(
     let file_path = out.path();
     out.row("ts:file", vec![file_path]);
     let syntax = extraction.syntax.groups();
-    if !core.declarations
-        && !core.imports
-        && !core.exports
-        && !core.references
-        && !core.method_calls
-        && !syntax.any()
-    {
+    let needs_script = core.declarations
+        || core.imports
+        || core.exports
+        || core.references
+        || core.method_calls
+        || syntax.any_script();
+    let mut syntax_state = crate::syntax::State::default();
+    if crate::vue::is_vue(path) {
+        crate::vue_template::extract(text, core.vue_tags, syntax.vue_template, &mut out);
+        if needs_script {
+            for script in crate::vue::scripts(text) {
+                out.set_offset(script.offset);
+                extract_source(
+                    imports,
+                    extraction,
+                    core,
+                    script.text,
+                    script.source_type,
+                    &mut out,
+                    &mut syntax_state,
+                );
+            }
+        }
+        return out.finish();
+    }
+    if !needs_script {
         return out.finish();
     }
     let source_type = SourceType::from_path(path).unwrap_or_default();
+    extract_source(
+        imports,
+        extraction,
+        core,
+        text,
+        source_type,
+        &mut out,
+        &mut syntax_state,
+    );
+    out.finish()
+}
+
+fn extract_source(
+    imports: &Imports,
+    extraction: Extraction,
+    core: CoreGroups,
+    text: &str,
+    source_type: SourceType,
+    out: &mut Out,
+    syntax_state: &mut crate::syntax::State,
+) {
+    let syntax = extraction.syntax.groups();
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, text, source_type)
         .with_options(parse_options())
@@ -106,7 +147,7 @@ pub fn extract_with(
         );
     }
     if parsed.fatal_error {
-        return out.finish();
+        return;
     }
     let semantic = SemanticBuilder::new()
         .with_build_nodes(true)
@@ -143,7 +184,7 @@ pub fn extract_with(
             file.method_calls(&enclosing);
         }
     }
-    let known = if syntax.any() {
+    let known = if syntax.any_script() {
         if syntax.needs_ids() {
             Some(file.known())
         } else {
@@ -152,19 +193,19 @@ pub fn extract_with(
     } else {
         None
     };
-    let File { mut out, .. } = file;
+    let File { out, .. } = file;
     if let Some(known) = known {
         let program = &parsed.program;
         crate::syntax::extract(
-            &mut out,
+            out,
             known,
             semantic.scoping(),
             semantic.nodes(),
             program,
             syntax,
+            syntax_state,
         );
     }
-    out.finish()
 }
 
 /// How files are parsed: their regular expressions too, and a `return` outside a function
@@ -179,7 +220,7 @@ fn parse_options() -> ParseOptions {
 
 /// A file being read: its semantic model and what was found so far.
 struct File<'s, 'a> {
-    out: Out,
+    out: &'s mut Out,
     imports: &'s Imports,
     scoping: &'s Scoping,
     nodes: &'s AstNodes<'a>,

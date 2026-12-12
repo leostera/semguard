@@ -11,11 +11,21 @@ use oxc_semantic::{AstNodes, Scoping};
 use oxc_span::GetSpan;
 
 use crate::cx::Cx;
-use crate::ids::{Ids, Known};
+use crate::ids::{Counters, Ids, Known};
 use crate::out::Out;
 use crate::repeated::Repeats;
 use crate::types::Expansions;
 use crate::{SyntaxGroups, ast, bindings, comments, identifiers, statements, types, values};
+
+/// Per-file syntax ID offsets carried across script blocks in a single file so node,
+/// comment, expression and repeat IDs never collide.
+#[derive(Default)]
+pub(crate) struct State {
+    node_offset: u32,
+    comment_offset: usize,
+    repeat_offset: usize,
+    counters: Counters,
+}
 
 /// The syntax facts of the file at `path`, given what its extraction already named.
 pub(crate) fn extract(
@@ -25,14 +35,24 @@ pub(crate) fn extract(
     nodes: &AstNodes<'_>,
     program: &Program<'_>,
     groups: SyntaxGroups,
+    state: &mut State,
 ) {
     let path = out.path.to_string();
+    let counters = std::mem::take(&mut state.counters);
     let ids = if groups.needs_ids() {
-        Ids::new(known, &path, nodes, scoping)
+        Ids::new(known, &path, nodes, scoping, counters)
     } else {
-        Ids::empty(&path)
+        Ids::empty(&path, counters)
     };
-    let mut cx = Cx::new(out, ids, scoping, nodes, groups.source_spans);
+    let mut cx = Cx::new(
+        out,
+        ids,
+        scoping,
+        nodes,
+        state.node_offset,
+        state.comment_offset,
+        groups.source_spans,
+    );
     if groups.ast {
         ast::file(&mut cx);
     }
@@ -44,7 +64,7 @@ pub(crate) fn extract(
     }
     let needs_walk =
         groups.bindings || groups.values || groups.types || groups.statements || groups.identifiers;
-    if needs_walk {
+    let repeated = if needs_walk {
         let mut walker = Walker {
             cx,
             groups,
@@ -53,12 +73,25 @@ pub(crate) fn extract(
         };
         walker.visit_program(program);
         let Walker {
-            mut cx, repeats, ..
+            cx: walked_cx,
+            repeats,
+            ..
         } = walker;
+        cx = walked_cx;
         if groups.repeated {
-            repeats.put(&mut cx);
+            repeats.put(&mut cx, state.repeat_offset)
+        } else {
+            0
         }
-    }
+    } else {
+        0
+    };
+    state.node_offset = state
+        .node_offset
+        .saturating_add(u32::try_from(nodes.len()).unwrap_or(u32::MAX));
+    state.comment_offset += program.comments.len();
+    state.repeat_offset += repeated;
+    state.counters = cx.ids.into_counters();
 }
 
 struct Walker<'s, 'a> {
