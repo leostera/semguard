@@ -546,3 +546,64 @@ fn files_include_shebang_scripts_and_rust_build_rs_are_discovered() {
         "{crates}"
     );
 }
+
+#[test]
+fn inline_ignore_default_and_per_rule_overrides_apply_to_pack_rules() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(root, "package.json", "{}\n");
+    write(
+        root,
+        "src/app.ts",
+        "// semguard: -typescript/no-debugger\n\
+         export function a() { debugger; }\n\
+         // semguard: -typescript/no-explicit-any -- external sdk\n\
+         export function b(x: any) { return x; }\n",
+    );
+
+    // 1. Project-wide `inline_ignore = "reason"` rejects bare suppression on pack rules
+    //    while allowing suppressions with a reason.
+    write(
+        root,
+        "semguard.toml",
+        "[rules]\npacks = [\"typescript\"]\ninline_ignore = \"reason\"\n\
+         deny = [\"typescript/no-debugger\", \"typescript/no-explicit-any\"]\n",
+    );
+    let reason = semguard(root, home.path(), &["check", "--format", "json"]);
+    assert_eq!(reason.status.code(), Some(1));
+    let report = json(&reason);
+    let violations = report["violations"].as_array().unwrap();
+    assert_eq!(violations.len(), 1, "{report}");
+    assert_eq!(violations[0]["rule"], "typescript/no-debugger");
+    assert!(
+        violations[0]["note"]
+            .as_str()
+            .unwrap()
+            .contains("requires a reason"),
+        "{report}"
+    );
+
+    // 2. Project-wide `inline_ignore = "forbid"` (alias for `never`) blocks even reasoned
+    //    suppressions, unless `[rules.ignore]` overrides a specific rule.
+    write(
+        root,
+        "semguard.toml",
+        "[rules]\npacks = [\"typescript\"]\ninline_ignore = \"forbid\"\n\
+         deny = [\"typescript/no-debugger\", \"typescript/no-explicit-any\"]\n\
+         [rules.ignore]\n\"typescript/no-explicit-any\" = \"reason\"\n",
+    );
+    let forbid = semguard(root, home.path(), &["check", "--format", "json"]);
+    assert_eq!(forbid.status.code(), Some(1));
+    let report = json(&forbid);
+    let violations = report["violations"].as_array().unwrap();
+    assert_eq!(violations.len(), 1, "{report}");
+    assert_eq!(violations[0]["rule"], "typescript/no-debugger");
+    assert!(
+        violations[0]["note"]
+            .as_str()
+            .unwrap()
+            .contains("cannot be ignored"),
+        "{report}"
+    );
+}

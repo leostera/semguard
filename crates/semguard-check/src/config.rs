@@ -9,6 +9,7 @@ use semguard_cache::walk::IgnoreFiles;
 use semguard_cache::{Inputs, Kind};
 use serde::Deserialize;
 
+use crate::rules::IgnorePolicy;
 use crate::severity::Severity;
 
 /// The configuration file's name, at the project root.
@@ -50,6 +51,14 @@ pub enum ConfigError {
         path: PathBuf,
         pack: String,
         known: String,
+    },
+    #[error(
+        "{path}: invalid ignore policy `{value}` for `{field}` (expected `allow`, `reason`, or `never`)"
+    )]
+    InvalidIgnorePolicy {
+        path: PathBuf,
+        field: String,
+        value: String,
     },
 }
 
@@ -285,6 +294,9 @@ struct RawRules {
     warn: Vec<String>,
     #[serde(default)]
     off: Vec<String>,
+    inline_ignore: Option<String>,
+    #[serde(default)]
+    ignore: FxHashMap<String, String>,
 }
 
 /// A project's configuration.
@@ -303,6 +315,10 @@ pub struct Config {
     pub packs: Vec<String>,
     /// The severities `semguard.toml` gives, by rule name.
     pub severities: FxHashMap<String, Severity>,
+    /// Project-wide inline suppression policy floor (`allow`, `reason`, or `never`).
+    pub inline_ignore: IgnorePolicy,
+    /// Explicit per-rule inline suppression policy overrides from `[rules.ignore]`.
+    pub ignore_overrides: FxHashMap<String, IgnorePolicy>,
     exclude: GlobSet,
     exclude_globs: Vec<String>,
     include: GlobSet,
@@ -396,6 +412,15 @@ impl Config {
                 known: known.join(", "),
             });
         }
+        let inline_ignore = match raw.rules.inline_ignore.as_deref() {
+            Some(value) => parse_config_ignore_policy(path, "rules.inline_ignore", value)?,
+            None => IgnorePolicy::Allow,
+        };
+        let mut ignore_overrides = FxHashMap::default();
+        for (rule, value) in raw.rules.ignore {
+            let policy = parse_config_ignore_policy(path, &format!("rules.ignore.{rule}"), &value)?;
+            ignore_overrides.insert(rule, policy);
+        }
         Ok(Self {
             project_id: raw.project.id,
             languages,
@@ -404,6 +429,8 @@ impl Config {
             baseline: PathBuf::from(raw.rules.baseline.as_deref().unwrap_or(DEFAULT_BASELINE)),
             packs: raw.rules.packs,
             severities,
+            inline_ignore,
+            ignore_overrides,
             exclude,
             exclude_globs: raw.files.exclude,
             include,
@@ -454,6 +481,35 @@ impl Config {
     #[must_use]
     pub fn given(&self, rule: &str) -> Option<Severity> {
         self.severities.get(rule).copied()
+    }
+
+    /// Effective inline suppression policy for `rule` given its own header policy:
+    /// an explicit `[rules.ignore]` override wins; otherwise the stricter of the rule's
+    /// header and `rules.inline_ignore`.
+    #[must_use]
+    pub fn ignore_policy(&self, rule: &str, rule_header: IgnorePolicy) -> IgnorePolicy {
+        if let Some(&override_policy) = self.ignore_overrides.get(rule) {
+            override_policy
+        } else {
+            rule_header.max(self.inline_ignore)
+        }
+    }
+}
+
+fn parse_config_ignore_policy(
+    path: &Path,
+    field: &str,
+    value: &str,
+) -> Result<IgnorePolicy, ConfigError> {
+    match value.trim() {
+        "allow" => Ok(IgnorePolicy::Allow),
+        "reason" | "require-reason" => Ok(IgnorePolicy::RequireReason),
+        "never" | "forbid" => Ok(IgnorePolicy::Never),
+        other => Err(ConfigError::InvalidIgnorePolicy {
+            path: path.to_path_buf(),
+            field: field.to_owned(),
+            value: other.to_owned(),
+        }),
     }
 }
 

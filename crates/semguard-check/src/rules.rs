@@ -168,7 +168,7 @@ impl Library {
 ///
 /// A rule opts into `reason` or `never` via `% semguard-ignore:` in its leading comment.
 /// Rules allow suppression unless their authors choose otherwise.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum IgnorePolicy {
     /// Any inline `semguard: -<rule>` comment suppresses this rule.
@@ -439,14 +439,16 @@ pub fn load(
             .into_owned();
         let source = read(inputs, &path)?;
         let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
-        rules.push(parse(
+        let mut parsed = parse(
             &name,
             &relative,
             &source,
             config.severity(&name),
             &relations,
             library,
-        )?);
+        )?;
+        parsed.ignore = config.ignore_policy(&name, parsed.ignore);
+        rules.push(parsed);
     }
     for pack in config
         .packs
@@ -459,7 +461,9 @@ pub fn load(
                 .given(&name)
                 .unwrap_or_else(|| pack.manifest.severity(rule));
             let path = pack.path("rules", rule);
-            rules.push(parse(&name, &path, source, severity, &relations, library)?);
+            let mut parsed = parse(&name, &path, source, severity, &relations, library)?;
+            parsed.ignore = config.ignore_policy(&name, parsed.ignore);
+            rules.push(parsed);
         }
     }
     unknown_names(config, &rules)?;
@@ -491,8 +495,13 @@ fn read(inputs: &Inputs, path: &Path) -> Result<String, RuleError> {
 }
 
 fn unknown_names(config: &Config, rules: &[Rule]) -> Result<(), RuleError> {
-    let mut named: Vec<&String> = config.severities.keys().collect();
+    let mut named: Vec<&String> = config
+        .severities
+        .keys()
+        .chain(config.ignore_overrides.keys())
+        .collect();
     named.sort();
+    named.dedup();
     for rule in named {
         if rules.iter().any(|known| &known.name == rule) {
             continue;
@@ -693,7 +702,7 @@ fn parse_ignore_policy(path: &Path, line: usize, value: &str) -> Result<IgnorePo
     match value {
         "reason" => Ok(IgnorePolicy::RequireReason),
         "allow" => Ok(IgnorePolicy::Allow),
-        "never" => Ok(IgnorePolicy::Never),
+        "never" | "forbid" => Ok(IgnorePolicy::Never),
         other => Err(RuleError::Parse {
             path: path.to_path_buf(),
             line,
