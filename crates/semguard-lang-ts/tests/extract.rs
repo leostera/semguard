@@ -575,3 +575,38 @@ fn template_parts_preserve_ordered_segments_and_raw_vs_cooked() {
         "{parts:?}"
     );
 }
+
+#[test]
+fn granular_extraction_skips_unneeded_syntax_and_core_groups() {
+    let tmp = project(&[(
+        "app.ts",
+        "// leading comment\n\
+         import { readFile } from 'node:fs';\n\
+         type Box<T> = { value: T };\n\
+         export function run(x: Box<number>) { return readFile('a'); }\n",
+    )]);
+    let text = std::fs::read_to_string(tmp.path().join("app.ts")).unwrap();
+    let syntax = semguard_lang_ts::SyntaxGroups::for_relations(["ts:expr", "ts:argument"], false);
+    let core = semguard_lang_ts::CoreGroups::for_relations(["ts:import"], syntax);
+    let facts = semguard_lang_ts::extract_with(
+        &Imports::new(tmp.path()),
+        semguard_lang_ts::Extraction {
+            syntax: semguard_lang_ts::Syntax::Only(syntax),
+        },
+        core,
+        "app.ts",
+        &text,
+    );
+    assert!(!facts.get("ts:expr").is_empty());
+    assert!(!facts.get("ts:argument").is_empty());
+    assert!(!facts.get("ts:import").is_empty());
+    // Unrequested syntax and core groups are skipped.
+    assert!(facts.get("ts:node").is_empty());
+    assert!(facts.get("ts:comment").is_empty());
+    assert!(facts.get("ts:type").is_empty());
+    assert!(facts.get("ts:statement").is_empty());
+    assert!(facts.get("ts:identifier").is_empty());
+    assert!(facts.get("ts:source_span").is_empty());
+    assert!(facts.get("ref").is_empty());
+    assert!(facts.get("ts:method_call").is_empty());
+}

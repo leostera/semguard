@@ -17,6 +17,7 @@ use oxc_syntax::symbol::{SymbolFlags, SymbolId};
 use rustc_hash::FxHashMap;
 
 /// What the file's extraction already named: its declarations and imports.
+#[derive(Default)]
 pub(crate) struct Known {
     /// The declaration each declaring node declares.
     pub(crate) declared: FxHashMap<NodeId, String>,
@@ -67,6 +68,20 @@ pub(crate) struct Ids {
 }
 
 impl Ids {
+    pub(crate) fn empty(path: &str) -> Self {
+        Self {
+            known: Known::default(),
+            path: path.to_owned(),
+            functions: FxHashMap::default(),
+            owners: FxHashMap::default(),
+            named: FxHashMap::default(),
+            counts: FxHashMap::default(),
+            bindings: FxHashMap::default(),
+            declarations: FxHashMap::default(),
+            given: FxHashMap::default(),
+        }
+    }
+
     pub(crate) fn new(known: Known, path: &str, nodes: &AstNodes<'_>, scoping: &Scoping) -> Self {
         let mut ids = Self {
             known,

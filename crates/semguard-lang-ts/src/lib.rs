@@ -22,7 +22,7 @@ mod walk;
 use semguard_graph::Relation;
 
 pub use derive::{Dep, cycles, directories};
-pub use extract::extract;
+pub use extract::{extract, extract_with};
 pub use resolve::{Imports, Target};
 pub use walk::{SKIPPED, Walk, is_config, is_source, relative, walk};
 
@@ -120,12 +120,210 @@ pub fn of_a_file(relation: &str) -> bool {
     relation.starts_with("ts:") || OF_A_FILE.contains(&relation)
 }
 
+/// Which subsets of a file's syntax facts to extract.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct SyntaxGroups {
+    pub ast: bool,
+    pub comments: bool,
+    pub identifiers: bool,
+    pub statements: bool,
+    pub bindings: bool,
+    pub values: bool,
+    pub types: bool,
+    pub type_expansions: bool,
+    pub repeated: bool,
+    pub source_spans: bool,
+}
+
+impl SyntaxGroups {
+    /// Every syntax group enabled.
+    #[must_use]
+    pub const fn all() -> Self {
+        Self {
+            ast: true,
+            comments: true,
+            identifiers: true,
+            statements: true,
+            bindings: true,
+            values: true,
+            types: true,
+            type_expansions: true,
+            repeated: true,
+            source_spans: true,
+        }
+    }
+
+    /// Whether any syntax group is enabled.
+    #[must_use]
+    pub const fn any(self) -> bool {
+        self.ast
+            || self.comments
+            || self.identifiers
+            || self.statements
+            || self.bindings
+            || self.values
+            || self.types
+            || self.type_expansions
+            || self.repeated
+    }
+
+    /// Whether `Ids` and `Known` are needed for the enabled syntax groups.
+    #[must_use]
+    pub const fn needs_ids(self) -> bool {
+        self.statements || self.bindings || self.values || self.types
+    }
+
+    /// Whether `Known.imported` is needed for the enabled syntax groups.
+    #[must_use]
+    pub const fn needs_imports(self) -> bool {
+        self.values || self.types
+    }
+
+    /// The minimal syntax groups needed for rules reading `relations`.
+    #[must_use]
+    pub fn for_relations<'a>(
+        relations: impl IntoIterator<Item = &'a str>,
+        source_spans: bool,
+    ) -> Self {
+        let mut g = Self {
+            source_spans,
+            ..Self::default()
+        };
+        for rel in relations {
+            match rel {
+                "ts:node" | "ts:parent" | "ts:node_span" | "ts:node_comment" => g.ast = true,
+                "ts:comment"
+                | "ts:comment_word"
+                | "ts:comment_beside"
+                | "ts:comment_run"
+                | "ts:comment_code_word" => g.comments = true,
+                "ts:identifier" => g.identifiers = true,
+                "ts:statement" | "ts:next_statement" | "ts:exported" | "ts:multiline"
+                | "ts:statement_node" => g.statements = true,
+                "ts:binding" | "ts:binding_type" | "ts:binding_init" | "ts:destructures"
+                | "ts:function" | "ts:param" | "ts:rest_param" | "ts:this_param" | "ts:returns"
+                | "ts:return" | "ts:switch" => g.bindings = true,
+                "ts:expr" | "ts:expr_node" | "ts:template_part" | "ts:operand" | "ts:argument"
+                | "ts:names" | "ts:property" | "ts:spread" | "ts:expr_type" | "ts:assigned" => {
+                    g.values = true
+                }
+                "ts:type" | "ts:type_part" | "ts:type_member" | "ts:type_index"
+                | "ts:type_names" | "ts:alias" | "ts:type_param" | "ts:type_bound"
+                | "ts:type_default" | "ts:type_extends" => g.types = true,
+                "ts:expands" | "ts:expanded" => {
+                    g.types = true;
+                    g.type_expansions = true;
+                }
+                "ts:repeated" => {
+                    g.values = true;
+                    g.types = true;
+                    g.repeated = true;
+                }
+                "ts:source_span" => g.source_spans = true,
+                _ => {}
+            }
+        }
+        g
+    }
+}
+
+/// Which non-syntax extraction phases a check needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct CoreGroups {
+    pub declarations: bool,
+    pub imports: bool,
+    pub exports: bool,
+    pub references: bool,
+    pub method_calls: bool,
+}
+
+impl CoreGroups {
+    /// Every non-syntax phase enabled (needed for caching and `semguard facts`).
+    #[must_use]
+    pub const fn all() -> Self {
+        Self {
+            declarations: true,
+            imports: true,
+            exports: true,
+            references: true,
+            method_calls: true,
+        }
+    }
+
+    /// The minimal non-syntax phases needed when rules read `relations` and `syntax`.
+    #[must_use]
+    pub fn for_relations<'a>(
+        relations: impl IntoIterator<Item = &'a str>,
+        syntax: SyntaxGroups,
+    ) -> Self {
+        let mut g = Self {
+            declarations: syntax.needs_ids(),
+            imports: syntax.needs_imports(),
+            exports: false,
+            references: false,
+            method_calls: false,
+        };
+        for rel in relations {
+            match rel {
+                "ref" | "dep" | "scc" | "scc_member" => {
+                    g.references = true;
+                    g.exports = true;
+                    g.imports = true;
+                    g.declarations = true;
+                }
+                "ts:method_call" => {
+                    g.method_calls = true;
+                    g.declarations = true;
+                }
+                "ts:export" | "ts:reexport" | "symbol" | "parent" | "within" | "module_of"
+                | "defined_at" => {
+                    g.exports = true;
+                    g.declarations = true;
+                }
+                "ts:import" => g.imports = true,
+                "ts:import_kind" | "ts:resolved" | "ts:unresolved" => {
+                    g.imports = true;
+                    g.exports = true;
+                }
+                _ => {}
+            }
+        }
+        g
+    }
+}
+
 /// Whether a file's syntax facts are extracted.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Syntax {
     #[default]
     Unwanted,
     Wanted,
+    Only(SyntaxGroups),
+}
+
+impl Syntax {
+    /// The enabled syntax groups for this setting.
+    #[must_use]
+    pub const fn groups(self) -> SyntaxGroups {
+        match self {
+            Self::Unwanted => SyntaxGroups {
+                ast: false,
+                comments: false,
+                identifiers: false,
+                statements: false,
+                bindings: false,
+                values: false,
+                types: false,
+                type_expansions: false,
+                repeated: false,
+                source_spans: false,
+            },
+            Self::Wanted => SyntaxGroups::all(),
+            Self::Only(groups) => groups,
+        }
+    }
 }
 
 /// What's extracted of a file beyond its declarations, references, imports and exports.

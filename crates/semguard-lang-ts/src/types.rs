@@ -55,6 +55,7 @@ pub(crate) fn ty(
     cx: &mut Cx<'_, '_>,
     expansions: &mut Expansions,
     ty: &TSType<'_>,
+    expand_aliases: bool,
 ) -> Option<String> {
     if let TSType::TSParenthesizedType(_) = ty {
         return None;
@@ -72,7 +73,7 @@ pub(crate) fn ty(
         return composite;
     };
     names(cx, &id, reference);
-    if let Some(alias) = alias_of(cx, reference) {
+    if expand_aliases && let Some(alias) = alias_of(cx, reference) {
         let line = cx.line(ty.span());
         let mut copying = Copying {
             root: id.clone(),

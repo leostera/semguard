@@ -9,21 +9,25 @@ mod focus;
 mod stored;
 
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use semguard_cache::{Digest, FileCache, Inputs, Observation, Stat};
 use semguard_graph::{FactSet, FactValue};
 use semguard_lang_rust::FileStats;
-use semguard_lang_ts::{Dep, Extraction, Imports, Walk};
+use semguard_lang_ts::{CoreGroups, Dep, Extraction, Imports, Walk};
 
 use crate::evaluate::EvalError;
 use crate::files::{self, Answer, Checked, FileChecks};
-use stored::{KeptAnswers, KeptSource, KeptStamp, StoredFacts, TsState, filled_cell};
+use stored::{KeptAnswers, KeptSource, KeptStamp, StoredFacts, TsState};
 
 /// Key under which a worktree's TypeScript state is kept in [`FileCache`].
 const STATE: &str = "ts-state";
+
+/// Bounded parallel batch size so large monorepos don't hold every file's source text or
+/// temporary `FactSet` in RAM at once.
+const CHUNK_SIZE: usize = 256;
 
 /// Paths from the project root that `files.exclude` excludes.
 pub type Excluded<'a> = &'a (dyn Fn(&str) -> bool + Sync);
@@ -35,8 +39,9 @@ pub struct Extracted {
     pub checked: Checked,
 }
 
-/// Every TypeScript fact of the tree at `root` except syntax, extracted from scratch in
-/// parallel, with each file checked by `checks`.
+/// Every TypeScript fact of the tree at `root` needed by `wanted_project` (or all
+/// non-syntax facts when `None`), extracted from scratch in bounded parallel chunks,
+/// with each file checked by `checks`.
 ///
 /// # Errors
 /// If a rule can't be evaluated.
@@ -44,32 +49,73 @@ pub fn in_memory(
     root: &Path,
     walk: &Walk,
     checks: &FileChecks<'_>,
+    wanted_project: Option<&FxHashSet<String>>,
     inputs: &Inputs,
 ) -> Result<Extracted, EvalError> {
     let imports = Imports::new(root);
     let extraction = checks.extraction();
-    let extracted: Vec<Done> = walk
-        .sources
-        .par_iter()
-        .filter_map(|path| {
-            let text = inputs.read_to_string(&root.join(path)).ok()?;
-            Some(extract_checked(&imports, extraction, checks, path, &text))
-        })
-        .collect();
-    let computed = extracted.len();
+    let core = match wanted_project {
+        None => CoreGroups::all(),
+        Some(wanted) => {
+            let relations = wanted.iter().map(String::as_str).chain(
+                checks
+                    .rules()
+                    .iter()
+                    .flat_map(|rule| rule.relations.iter().map(String::as_str)),
+            );
+            CoreGroups::for_relations(relations, extraction.syntax.groups())
+        }
+    };
+    let mut computed = 0;
     let mut facts = FactSet::new();
     let mut checked = Checked::default();
-    for file in extracted {
-        let (file, found) = file?;
-        facts.extend(file);
-        checked.add(checks, found);
+    let mut intern: FxHashMap<Arc<str>, Arc<str>> = FxHashMap::default();
+    for chunk in walk.sources.chunks(CHUNK_SIZE) {
+        let extracted: Vec<Done> = chunk
+            .par_iter()
+            .filter_map(|path| {
+                let text = inputs.read_to_string(&root.join(path)).ok()?;
+                Some(extract_checked_with(
+                    &imports,
+                    extraction,
+                    core,
+                    checks,
+                    wanted_project,
+                    path,
+                    &text,
+                ))
+            })
+            .collect();
+        computed += extracted.len();
+        for file in extracted {
+            let (file, found) = file?;
+            extend_interned(&mut facts, file, &mut intern);
+            checked.add(checks, found);
+        }
     }
     checked.took = checks.took();
-    let deps = deps_of(facts.get("dep"));
-    facts.extend(semguard_lang_ts::directories(
-        walk.sources.iter().map(String::as_str),
-    ));
-    facts.extend(semguard_lang_ts::cycles(deps));
+    let want_dirs = wanted_project.is_none_or(|wanted| {
+        ["symbol", "parent", "within", "defined_at"]
+            .iter()
+            .any(|relation| wanted.contains(*relation))
+    });
+    let want_cycles =
+        wanted_project.is_none_or(|wanted| wanted.contains("scc") || wanted.contains("scc_member"));
+    if want_cycles {
+        let deps = deps_of(facts.get("dep"));
+        let mut cyc = semguard_lang_ts::cycles(deps);
+        if let Some(wanted) = wanted_project {
+            cyc.retain(|relation| wanted.contains(relation));
+        }
+        extend_interned(&mut facts, cyc, &mut intern);
+    }
+    if want_dirs {
+        let mut dirs = semguard_lang_ts::directories(walk.sources.iter().map(String::as_str));
+        if let Some(wanted) = wanted_project {
+            dirs.retain(|relation| wanted.contains(relation));
+        }
+        extend_interned(&mut facts, dirs, &mut intern);
+    }
     Ok(Extracted {
         facts,
         files: FileStats {
@@ -82,7 +128,7 @@ pub fn in_memory(
 }
 
 /// What `checks` find in every TypeScript file of the tree at `root`, extracted in
-/// parallel: each file's facts are dropped once it's checked.
+/// bounded parallel chunks: each file's facts are dropped once it's checked.
 ///
 /// # Errors
 /// If a rule can't be evaluated.
@@ -94,18 +140,29 @@ pub fn check_files(
 ) -> Result<Checked, EvalError> {
     let imports = Imports::new(root);
     let extraction = checks.extraction();
-    let found: Vec<Result<Vec<Vec<Answer>>, EvalError>> = walk
-        .sources
-        .par_iter()
-        .filter_map(|path| {
-            let text = inputs.read_to_string(&root.join(path)).ok()?;
-            let checked = extract_checked(&imports, extraction, checks, path, &text);
-            Some(checked.map(|(_, found)| found))
-        })
-        .collect();
+    let core = checks.core_groups();
+    let empty = FxHashSet::default();
     let mut checked = Checked::default();
-    for found in found {
-        checked.add(checks, found?);
+    for chunk in walk.sources.chunks(CHUNK_SIZE) {
+        let found: Vec<Result<Vec<Vec<Answer>>, EvalError>> = chunk
+            .par_iter()
+            .filter_map(|path| {
+                let text = inputs.read_to_string(&root.join(path)).ok()?;
+                let res = extract_checked_with(
+                    &imports,
+                    extraction,
+                    core,
+                    checks,
+                    Some(&empty),
+                    path,
+                    &text,
+                );
+                Some(res.map(|(_, found)| found))
+            })
+            .collect();
+        for found in found {
+            checked.add(checks, found?);
+        }
     }
     checked.took = checks.took();
     Ok(checked)
@@ -121,6 +178,7 @@ pub fn sync(
     root: &Path,
     walk: &Walk,
     checks: &FileChecks<'_>,
+    wanted_project: Option<&FxHashSet<String>>,
     inputs: &Inputs,
 ) -> Result<Extracted, EvalError> {
     let prev: Arc<TsState> = cache.kept(STATE).unwrap_or_default();
@@ -140,23 +198,25 @@ pub fn sync(
     if !checks.is_empty() {
         plan.find_unchecked(root, &prev, checks, inputs);
     }
-    let next = apply_plan(&prev, walk, &plan, &imports, checks)?;
+    let next = apply_plan(&prev, root, walk, &plan, &imports, checks, inputs)?;
     if next.dirty {
         cache.keep(STATE, next.state.clone());
     }
-    Ok(assemble(&next.state, walk, &plan, checks))
+    Ok(assemble(&next.state, walk, &plan, checks, wanted_project))
 }
 
 type Done = Result<(FactSet, Vec<Vec<Answer>>), EvalError>;
 
-fn extract_checked(
+fn extract_checked_with(
     imports: &Imports,
     extraction: Extraction,
+    core: CoreGroups,
     checks: &FileChecks<'_>,
+    wanted_project: Option<&FxHashSet<String>>,
     path: &str,
     text: &str,
 ) -> Done {
-    let mut facts = semguard_lang_ts::extract(imports, extraction, path, text);
+    let mut facts = semguard_lang_ts::extract_with(imports, extraction, core, path, text);
     let found = if checks.is_empty() {
         Vec::new()
     } else {
@@ -168,14 +228,37 @@ fn extract_checked(
             .collect()
     };
     checks.report_file(&found);
-    facts.retain(|relation| !semguard_lang_ts::is_syntax(relation));
+    match wanted_project {
+        Some(wanted) => facts.retain(|relation| wanted.contains(relation)),
+        None => facts.retain(|relation| !semguard_lang_ts::is_syntax(relation)),
+    }
     Ok((facts, found))
+}
+
+fn extend_interned(
+    target: &mut FactSet,
+    other: FactSet,
+    intern: &mut FxHashMap<Arc<str>, Arc<str>>,
+) {
+    for (relation, tuples) in other.into_relations() {
+        for mut tuple in tuples {
+            for value in &mut tuple {
+                if let FactValue::Str(text) = value {
+                    if let Some(existing) = intern.get(text) {
+                        *text = Arc::clone(existing);
+                    } else {
+                        intern.insert(Arc::clone(text), Arc::clone(text));
+                    }
+                }
+            }
+            target.insert(relation, tuple);
+        }
+    }
 }
 
 struct Changed {
     path: String,
     stamp: KeptStamp,
-    text: String,
 }
 
 struct Touched {
@@ -272,9 +355,7 @@ struct NextState {
 
 struct DerivedFacts {
     directories: StoredFacts,
-    decoded_directories: OnceLock<FactSet>,
     cycles: StoredFacts,
-    decoded_cycles: OnceLock<FactSet>,
 }
 
 struct AppliedSources {
@@ -285,23 +366,14 @@ struct AppliedSources {
 
 fn apply_sources(
     prev: &TsState,
+    root: &Path,
     walk: &Walk,
     plan: &Plan,
     imports: &Imports,
     checks: &FileChecks<'_>,
+    inputs: &Inputs,
 ) -> Result<AppliedSources, EvalError> {
     let extraction = checks.extraction();
-    let changed_done: Vec<Done> = plan
-        .changed
-        .par_iter()
-        .map(|file| extract_checked(imports, extraction, checks, &file.path, &file.text))
-        .collect();
-    let unchecked_done: Vec<Done> = plan
-        .unchecked
-        .par_iter()
-        .map(|file| extract_checked(imports, extraction, checks, &file.path, &file.text))
-        .collect();
-
     let mut sources = prev.sources.clone();
     let mut structure_moved = prev.sources.is_empty() && !walk.sources.is_empty();
     let mut edges_moved = structure_moved;
@@ -319,26 +391,68 @@ fn apply_sources(
             );
         }
     }
-    for (file, done) in plan.changed.iter().zip(changed_done) {
-        let (facts, found) = done?;
-        structure_moved |= !prev.sources.contains_key(&file.path);
-        edges_moved |= !edges_moved && deps_differ(prev.sources.get(&file.path), &facts);
-        let encoded = StoredFacts::encode(&facts);
-        sources.insert(
-            file.path.clone(),
-            Arc::new(KeptSource {
-                stamp: file.stamp,
-                facts: encoded,
-                checked: encode_answers(checks.keys(), &found),
-                decoded: filled_cell(facts),
-            }),
-        );
+    for chunk in plan.changed.chunks(CHUNK_SIZE) {
+        let done: Vec<Result<Option<(KeptSource, bool)>, EvalError>> = chunk
+            .par_iter()
+            .map(|file| {
+                let Ok(text) = inputs.read_to_string(&root.join(&file.path)) else {
+                    return Ok(None);
+                };
+                let (facts, found) = extract_checked_with(
+                    imports,
+                    extraction,
+                    CoreGroups::all(),
+                    checks,
+                    None,
+                    &file.path,
+                    &text,
+                )?;
+                let edge_changed = deps_differ(prev.sources.get(&file.path), &facts);
+                let encoded = StoredFacts::encode(&facts);
+                let kept = KeptSource {
+                    stamp: file.stamp,
+                    facts: encoded,
+                    checked: encode_answers(checks.keys(), &found),
+                };
+                Ok(Some((kept, edge_changed)))
+            })
+            .collect();
+        for (file, result) in chunk.iter().zip(done) {
+            let Some((kept, edge_changed)) = result? else {
+                continue;
+            };
+            structure_moved |= !prev.sources.contains_key(&file.path);
+            edges_moved |= edge_changed;
+            sources.insert(file.path.clone(), Arc::new(kept));
+        }
     }
-    for (file, done) in plan.unchecked.iter().zip(unchecked_done) {
-        let (_, found) = done?;
-        if let Some(existing) = sources.get(&file.path) {
-            let updated = existing.with_checked(encode_answers(checks.keys(), &found));
-            sources.insert(file.path.clone(), Arc::new(updated));
+    let unchecked_core = checks.core_groups();
+    let empty = FxHashSet::default();
+    for chunk in plan.unchecked.chunks(CHUNK_SIZE) {
+        let done: Vec<Result<Option<Vec<KeptAnswers>>, EvalError>> = chunk
+            .par_iter()
+            .map(|file| {
+                let Ok(text) = inputs.read_to_string(&root.join(&file.path)) else {
+                    return Ok(None);
+                };
+                let (_, found) = extract_checked_with(
+                    imports,
+                    extraction,
+                    unchecked_core,
+                    checks,
+                    Some(&empty),
+                    &file.path,
+                    &text,
+                )?;
+                Ok(Some(encode_answers(checks.keys(), &found)))
+            })
+            .collect();
+        for (file, result) in chunk.iter().zip(done) {
+            let Some(answers) = result? else { continue };
+            if let Some(existing) = sources.get(&file.path) {
+                let updated = existing.with_checked(answers);
+                sources.insert(file.path.clone(), Arc::new(updated));
+            }
         }
     }
     Ok(AppliedSources {
@@ -349,43 +463,40 @@ fn apply_sources(
 }
 
 fn derive_project_facts(prev: &TsState, walk: &Walk, applied: &AppliedSources) -> DerivedFacts {
-    let (directories, decoded_directories) = if applied.structure_moved {
+    let directories = if applied.structure_moved {
         let dir_facts = semguard_lang_ts::directories(walk.sources.iter().map(String::as_str));
-        (StoredFacts::encode(&dir_facts), filled_cell(dir_facts))
+        StoredFacts::encode(&dir_facts)
     } else {
-        (
-            prev.directories.clone(),
-            filled_cell(prev.directories().clone()),
-        )
+        prev.directories.clone()
     };
-    let (cycles, decoded_cycles) = if applied.edges_moved {
+    let cycles = if applied.edges_moved {
         let mut all_deps = Vec::new();
         for path in &walk.sources {
             if let Some(source) = applied.sources.get(path) {
-                all_deps.extend(deps_of(source.facts().get("dep")));
+                all_deps.extend(deps_of(&source.facts.decode_relation("dep")));
             }
         }
         let cyc_facts = semguard_lang_ts::cycles(all_deps);
-        (StoredFacts::encode(&cyc_facts), filled_cell(cyc_facts))
+        StoredFacts::encode(&cyc_facts)
     } else {
-        (prev.cycles.clone(), filled_cell(prev.cycles().clone()))
+        prev.cycles.clone()
     };
     DerivedFacts {
         directories,
-        decoded_directories,
         cycles,
-        decoded_cycles,
     }
 }
 
 fn apply_plan(
     prev: &TsState,
+    root: &Path,
     walk: &Walk,
     plan: &Plan,
     imports: &Imports,
     checks: &FileChecks<'_>,
+    inputs: &Inputs,
 ) -> Result<NextState, EvalError> {
-    let applied = apply_sources(prev, walk, plan, imports, checks)?;
+    let applied = apply_sources(prev, root, walk, plan, imports, checks, inputs)?;
     let derived = derive_project_facts(prev, walk, &applied);
     let dirty = !plan.changed.is_empty()
         || !plan.unchecked.is_empty()
@@ -400,14 +511,18 @@ fn apply_plan(
             configs: plan.next_configs.clone(),
             directories: derived.directories,
             cycles: derived.cycles,
-            decoded_directories: derived.decoded_directories,
-            decoded_cycles: derived.decoded_cycles,
         },
         dirty,
     })
 }
 
-fn assemble(state: &TsState, walk: &Walk, plan: &Plan, checks: &FileChecks<'_>) -> Extracted {
+fn assemble(
+    state: &TsState,
+    walk: &Walk,
+    plan: &Plan,
+    checks: &FileChecks<'_>,
+    wanted_project: Option<&FxHashSet<String>>,
+) -> Extracted {
     // Fresh answers were reported as files were extracted. Only replay kept answers.
     let reported: FxHashSet<&str> = if checks.is_streaming() {
         plan.changed
@@ -420,12 +535,15 @@ fn assemble(state: &TsState, walk: &Walk, plan: &Plan, checks: &FileChecks<'_>) 
     };
     let mut facts = FactSet::new();
     let mut checked = Checked::default();
+    let mut intern: FxHashMap<Arc<str>, Arc<str>> = FxHashMap::default();
     let keys = checks.keys();
     for path in &walk.sources {
         let Some(source) = state.sources.get(path) else {
             continue;
         };
-        facts.extend(source.facts().clone());
+        source
+            .facts
+            .decode_wanted_into(&mut facts, wanted_project, &mut intern);
         for key in keys {
             let Some(rule) = checks.rule_of(key) else {
                 continue;
@@ -445,8 +563,12 @@ fn assemble(state: &TsState, walk: &Walk, plan: &Plan, checks: &FileChecks<'_>) 
             }
         }
     }
-    facts.extend(state.directories().clone());
-    facts.extend(state.cycles().clone());
+    state
+        .directories
+        .decode_wanted_into(&mut facts, wanted_project, &mut intern);
+    state
+        .cycles
+        .decode_wanted_into(&mut facts, wanted_project, &mut intern);
     checked.took = checks.took();
     Extracted {
         facts,
@@ -469,7 +591,7 @@ fn deps_differ(previous: Option<&Arc<KeptSource>>, now: &FactSet) -> bool {
     let Some(previous) = previous else {
         return !now.get("dep").is_empty();
     };
-    let mut before = previous.facts().get("dep").to_vec();
+    let mut before = previous.facts.decode_relation("dep");
     let mut after = now.get("dep").to_vec();
     before.sort_unstable();
     after.sort_unstable();
@@ -573,7 +695,6 @@ fn look_entry(root: &Path, path: &str, known: Option<KeptStamp>, inputs: &Inputs
                 observation,
                 digest,
             },
-            text,
         }),
     }
 }
@@ -591,17 +712,21 @@ fn moved_imports(prev: &TsState, imports: &Imports, plan: &Plan) -> Vec<String> 
         .par_iter()
         .filter(|(path, _)| !skip.contains(path.as_str()))
         .filter_map(|(path, source)| {
-            let changed = source.facts().get("ts:resolved").iter().any(|row| {
-                let [
-                    FactValue::Str(file),
-                    FactValue::Str(spec),
-                    FactValue::Str(target),
-                ] = row.as_slice()
-                else {
-                    return false;
-                };
-                imports.resolve(file, spec).id() != target.as_ref()
-            });
+            let changed = source
+                .facts
+                .decode_relation("ts:resolved")
+                .iter()
+                .any(|row| {
+                    let [
+                        FactValue::Str(file),
+                        FactValue::Str(spec),
+                        FactValue::Str(target),
+                    ] = row.as_slice()
+                    else {
+                        return false;
+                    };
+                    imports.resolve(file, spec).id() != target.as_ref()
+                });
             changed.then(|| path.clone())
         })
         .collect();

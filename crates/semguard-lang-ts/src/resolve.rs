@@ -74,6 +74,9 @@ impl Imports {
 
     /// Where `specifier`, imported by the project file `file`, leads.
     pub fn resolve(&self, file: &str, specifier: &str) -> Target {
+        if specifier.starts_with("node:") || specifier.starts_with("bun:") {
+            return Target::External(specifier.to_owned());
+        }
         let importer = self.root.join(file);
         let resolved = self
             .resolver

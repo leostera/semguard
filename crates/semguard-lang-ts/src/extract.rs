@@ -13,13 +13,13 @@ use oxc_syntax::module_record::{
 };
 use oxc_syntax::node::NodeId;
 use oxc_syntax::symbol::{SymbolFlags, SymbolId};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use semguard_graph::{FactSet, FactValue};
 
 use crate::id;
 use crate::out::{Out, To};
 use crate::resolve::{Imports, Target};
-use crate::{Extraction, Syntax};
+use crate::{CoreGroups, Extraction};
 
 /// One declaration of the file.
 struct Declaration {
@@ -56,10 +56,34 @@ impl ImportName {
 ///
 /// With its syntax wanted, its syntax facts too.
 pub fn extract(imports: &Imports, extraction: Extraction, path: &str, text: &str) -> FactSet {
+    extract_with(imports, extraction, CoreGroups::all(), path, text)
+}
+
+/// Like [`extract`], extracting only the non-syntax phases named in `core` and the
+/// syntax groups enabled in `extraction.syntax`.
+pub fn extract_with(
+    imports: &Imports,
+    extraction: Extraction,
+    core: CoreGroups,
+    path: &str,
+    text: &str,
+) -> FactSet {
     let mut out = Out::new(path, text);
-    out.file();
+    if core.declarations {
+        out.file();
+    }
     let file_path = out.path();
     out.row("ts:file", vec![file_path]);
+    let syntax = extraction.syntax.groups();
+    if !core.declarations
+        && !core.imports
+        && !core.exports
+        && !core.references
+        && !core.method_calls
+        && !syntax.any()
+    {
+        return out.finish();
+    }
     let source_type = SourceType::from_path(path).unwrap_or_default();
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, text, source_type)
@@ -100,13 +124,34 @@ pub fn extract(imports: &Imports, extraction: Extraction, path: &str, text: &str
         imported: FxHashMap::default(),
         resolved: FxHashMap::default(),
     };
-    file.declarations();
-    file.members();
-    file.imports(&parsed.module_record);
-    file.exports(&parsed.module_record);
-    file.references();
-    file.method_calls();
-    let known = (extraction.syntax == Syntax::Wanted).then(|| file.known());
+    if core.declarations {
+        file.declarations();
+        file.members();
+    }
+    if core.imports {
+        file.imports(&parsed.module_record, core.references);
+    }
+    if core.exports {
+        file.exports(&parsed.module_record);
+    }
+    if core.references || core.method_calls {
+        let enclosing = file.precompute_enclosing();
+        if core.references {
+            file.references(&enclosing);
+        }
+        if core.method_calls {
+            file.method_calls(&enclosing);
+        }
+    }
+    let known = if syntax.any() {
+        if syntax.needs_ids() {
+            Some(file.known())
+        } else {
+            Some(crate::ids::Known::default())
+        }
+    } else {
+        None
+    };
     let File { mut out, .. } = file;
     if let Some(known) = known {
         let program = &parsed.program;
@@ -116,6 +161,7 @@ pub fn extract(imports: &Imports, extraction: Extraction, path: &str, text: &str
             semantic.scoping(),
             semantic.nodes(),
             program,
+            syntax,
         );
     }
     out.finish()
@@ -275,7 +321,7 @@ impl File<'_, '_> {
     }
 
     /// The file's imports, each a reference from the file to what it imports.
-    fn imports(&mut self, record: &ModuleRecord<'_>) {
+    fn imports(&mut self, record: &ModuleRecord<'_>, emit_refs: bool) {
         let path = self.path();
         for entry in &record.import_entries {
             let specifier = entry.module_request.name.as_str();
@@ -302,22 +348,26 @@ impl File<'_, '_> {
                 self.out.str(import_kind),
             ];
             self.out.row("ts:import_kind", kind_row);
-            let to = imported(&target, &name);
-            let kind = if entry.is_type { "type" } else { "use" };
-            let line = self.line(entry.statement_span);
-            self.out.reference(&path, &to, kind, line);
+            if emit_refs {
+                let to = imported(&target, &name);
+                let kind = if entry.is_type { "type" } else { "use" };
+                let line = self.line(entry.statement_span);
+                self.out.reference(&path, &to, kind, line);
+            }
             self.imported.insert(local, Imported { target, name });
         }
         // `import "./polyfill"`, and `import("./page")` with a string.
+        let named_specifiers: FxHashSet<&str> = record
+            .import_entries
+            .iter()
+            .map(|e| e.module_request.name.as_str())
+            .collect();
         let mut bare: Vec<(String, Span)> = record
             .requested_modules
             .iter()
             .filter(|(specifier, requests)| {
                 requests.iter().any(|r| r.is_import)
-                    && !record
-                        .import_entries
-                        .iter()
-                        .any(|e| e.module_request.name.as_str() == specifier.as_str())
+                    && !named_specifiers.contains(specifier.as_str())
             })
             .filter_map(|(specifier, requests)| {
                 let request = requests.iter().find(|r| r.is_import)?;
@@ -350,12 +400,14 @@ impl File<'_, '_> {
                 self.out.str("value"),
             ];
             self.out.row("ts:import_kind", kind_row);
-            self.out.reference(
-                &path,
-                &imported(&target, &ImportName::Namespace),
-                "use",
-                line,
-            );
+            if emit_refs {
+                self.out.reference(
+                    &path,
+                    &imported(&target, &ImportName::Namespace),
+                    "use",
+                    line,
+                );
+            }
         }
     }
 
@@ -388,10 +440,9 @@ impl File<'_, '_> {
         };
         let declared = |wanted: &str| {
             let id = id::declaration(&path, wanted);
-            self.declarations
-                .iter()
-                .find(|d| d.parent.is_none() && d.id == id)
-                .map(|d| d.id.clone())
+            self.by_id
+                .get(&id)
+                .and_then(|&ix| self.declarations[ix].parent.is_none().then(|| id))
         };
         let exported = declared(&local).or_else(|| declared(&name));
         let alias = id::declaration(&path, &name);
@@ -509,17 +560,34 @@ impl File<'_, '_> {
         }
     }
 
+    /// Precomputes the innermost enclosing declaration for every node in one linear pass.
+    fn precompute_enclosing(&self) -> Vec<Option<usize>> {
+        let mut enclosing = vec![None; self.nodes.len()];
+        for (id, _) in self.nodes.iter_enumerated() {
+            let idx = id.index();
+            let parent = self.nodes.parent_id(id).index();
+            enclosing[idx] = self
+                .by_node
+                .get(&id)
+                .copied()
+                .or_else(|| (idx > 0).then(|| enclosing[parent]).flatten());
+        }
+        enclosing
+    }
+
     /// The symbol a node is written in: the innermost declaration around it, or the file.
-    fn enclosing(&self, node: NodeId) -> String {
-        self.nodes
-            .ancestor_ids(node)
-            .find_map(|ancestor| self.by_node.get(&ancestor))
-            .map_or_else(|| self.path(), |&index| self.declarations[index].id.clone())
+    fn enclosing_of(&self, enclosing: &[Option<usize>], node: NodeId) -> String {
+        let parent = self.nodes.parent_id(node).index();
+        enclosing
+            .get(parent)
+            .copied()
+            .flatten()
+            .map_or_else(|| self.path(), |index| self.declarations[index].id.clone())
     }
 
     /// Every name used in the file that resolves to a declaration of it, an import, or a
     /// global.
-    fn references(&mut self) {
+    fn references(&mut self, enclosing: &[Option<usize>]) {
         let mut found = Vec::new();
         for node in self.nodes.iter() {
             let AstKind::IdentifierReference(identifier) = node.kind() else {
@@ -554,7 +622,7 @@ impl File<'_, '_> {
                 self.use_of(node.id(), identifier.span)
             };
             found.push((
-                self.enclosing(node.id()),
+                self.enclosing_of(enclosing, node.id()),
                 to,
                 kind,
                 self.line(identifier.span),
@@ -590,7 +658,7 @@ impl File<'_, '_> {
     }
 
     /// Every `x.name(...)` call, by the method's name.
-    fn method_calls(&mut self) {
+    fn method_calls(&mut self, enclosing: &[Option<usize>]) {
         let mut found = Vec::new();
         for node in self.nodes.iter() {
             let AstKind::CallExpression(call) = node.kind() else {
@@ -600,7 +668,7 @@ impl File<'_, '_> {
                 continue;
             };
             found.push((
-                self.enclosing(node.id()),
+                self.enclosing_of(enclosing, node.id()),
                 member.property.name.to_string(),
                 self.line(member.property.span),
             ));

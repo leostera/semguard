@@ -16,6 +16,7 @@ pub(crate) struct Cx<'s, 'a> {
     pub(crate) scoping: &'s Scoping,
     pub(crate) nodes: &'s AstNodes<'a>,
     source: &'a str,
+    source_spans: bool,
 }
 
 impl<'s, 'a> Cx<'s, 'a> {
@@ -24,6 +25,7 @@ impl<'s, 'a> Cx<'s, 'a> {
         ids: Ids,
         scoping: &'s Scoping,
         nodes: &'s AstNodes<'a>,
+        source_spans: bool,
     ) -> Self {
         let source = nodes.program().source_text;
         Self {
@@ -32,6 +34,7 @@ impl<'s, 'a> Cx<'s, 'a> {
             scoping,
             nodes,
             source,
+            source_spans,
         }
     }
 
@@ -81,7 +84,8 @@ impl<'s, 'a> Cx<'s, 'a> {
 
     /// A row of strings, then the file and line of `span`.
     pub(crate) fn put_at(&mut self, relation: &'static str, columns: &[&str], span: Span) {
-        if crate::has_source_span(relation)
+        if self.source_spans
+            && crate::has_source_span(relation)
             && let Some(subject) = columns.first()
         {
             let subject = self.out.str(subject);

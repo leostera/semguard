@@ -15,7 +15,7 @@ use crate::ids::{Ids, Known};
 use crate::out::Out;
 use crate::repeated::Repeats;
 use crate::types::Expansions;
-use crate::{ast, bindings, comments, identifiers, statements, types, values};
+use crate::{SyntaxGroups, ast, bindings, comments, identifiers, statements, types, values};
 
 /// The syntax facts of the file at `path`, given what its extraction already named.
 pub(crate) fn extract(
@@ -24,41 +24,71 @@ pub(crate) fn extract(
     scoping: &Scoping,
     nodes: &AstNodes<'_>,
     program: &Program<'_>,
+    groups: SyntaxGroups,
 ) {
     let path = out.path.to_string();
-    let ids = Ids::new(known, &path, nodes, scoping);
-    let mut cx = Cx::new(out, ids, scoping, nodes);
-    ast::file(&mut cx);
-    bindings::symbols(&mut cx);
-    comments::file(&mut cx);
-    let mut walker = Walker {
-        cx,
-        expansions: Expansions::default(),
-        repeats: Repeats::default(),
+    let ids = if groups.needs_ids() {
+        Ids::new(known, &path, nodes, scoping)
+    } else {
+        Ids::empty(&path)
     };
-    walker.visit_program(program);
-    let Walker {
-        mut cx, repeats, ..
-    } = walker;
-    repeats.put(&mut cx);
+    let mut cx = Cx::new(out, ids, scoping, nodes, groups.source_spans);
+    if groups.ast {
+        ast::file(&mut cx);
+    }
+    if groups.bindings {
+        bindings::symbols(&mut cx);
+    }
+    if groups.comments {
+        comments::file(&mut cx);
+    }
+    let needs_walk =
+        groups.bindings || groups.values || groups.types || groups.statements || groups.identifiers;
+    if needs_walk {
+        let mut walker = Walker {
+            cx,
+            groups,
+            expansions: Expansions::default(),
+            repeats: Repeats::default(),
+        };
+        walker.visit_program(program);
+        let Walker {
+            mut cx, repeats, ..
+        } = walker;
+        if groups.repeated {
+            repeats.put(&mut cx);
+        }
+    }
 }
 
 struct Walker<'s, 'a> {
     cx: Cx<'s, 'a>,
+    groups: SyntaxGroups,
     expansions: Expansions,
     repeats: Repeats<'a>,
 }
 
 impl<'a> Visit<'a> for Walker<'_, '_> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
-        bindings::node(&mut self.cx, kind);
-        types::node(&mut self.cx, kind);
-        statements::node(&mut self.cx, kind);
-        identifiers::node(&mut self.cx, kind);
+        if self.groups.bindings {
+            bindings::node(&mut self.cx, kind);
+        }
+        if self.groups.types {
+            types::node(&mut self.cx, kind);
+        }
+        if self.groups.statements {
+            statements::node(&mut self.cx, kind);
+        }
+        if self.groups.identifiers {
+            identifiers::node(&mut self.cx, kind);
+        }
     }
 
     fn visit_expression(&mut self, expression: &Expression<'a>) {
-        if let Some(written) = values::expression(&mut self.cx, expression) {
+        if self.groups.values
+            && let Some(written) = values::expression(&mut self.cx, expression)
+            && self.groups.repeated
+        {
             let text = self.cx.text(written.span);
             self.repeats
                 .note(written.id, written.kind, text, written.span);
@@ -67,12 +97,22 @@ impl<'a> Visit<'a> for Walker<'_, '_> {
     }
 
     fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
-        values::assertion_target(&mut self.cx, target);
+        if self.groups.values {
+            values::assertion_target(&mut self.cx, target);
+        }
         walk_simple_assignment_target(self, target);
     }
 
     fn visit_ts_type(&mut self, ty: &TSType<'a>) {
-        if let Some(id) = types::ty(&mut self.cx, &mut self.expansions, ty) {
+        if self.groups.types
+            && let Some(id) = types::ty(
+                &mut self.cx,
+                &mut self.expansions,
+                ty,
+                self.groups.type_expansions,
+            )
+            && self.groups.repeated
+        {
             let text = self.cx.text(ty.span());
             self.repeats.note_type(id, text, ty.span());
         }

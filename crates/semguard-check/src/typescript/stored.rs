@@ -2,7 +2,7 @@
 //! per file (with a per-file string table), kept per-file rule answers, directories, and
 //! cycles.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use semguard_cache::{Digest, Observation};
@@ -17,21 +17,6 @@ pub(super) struct TsState {
     pub(super) configs: FxHashMap<String, KeptStamp>,
     pub(super) directories: StoredFacts,
     pub(super) cycles: StoredFacts,
-    #[serde(skip)]
-    pub(super) decoded_directories: OnceLock<FactSet>,
-    #[serde(skip)]
-    pub(super) decoded_cycles: OnceLock<FactSet>,
-}
-
-impl TsState {
-    pub(super) fn directories(&self) -> &FactSet {
-        self.decoded_directories
-            .get_or_init(|| self.directories.decode())
-    }
-
-    pub(super) fn cycles(&self) -> &FactSet {
-        self.decoded_cycles.get_or_init(|| self.cycles.decode())
-    }
 }
 
 /// Stat observation and content digest of a cached file.
@@ -46,15 +31,9 @@ pub(super) struct KeptSource {
     pub(super) stamp: KeptStamp,
     pub(super) facts: StoredFacts,
     pub(super) checked: Vec<KeptAnswers>,
-    #[serde(skip)]
-    pub(super) decoded: OnceLock<FactSet>,
 }
 
 impl KeptSource {
-    pub(super) fn facts(&self) -> &FactSet {
-        self.decoded.get_or_init(|| self.facts.decode())
-    }
-
     pub(super) fn has_all(&self, keys: &[String]) -> bool {
         let have: FxHashSet<&str> = self
             .checked
@@ -72,7 +51,6 @@ impl KeptSource {
             },
             facts: self.facts.clone(),
             checked: self.checked.clone(),
-            decoded: clone_cell(&self.decoded),
         }
     }
 
@@ -81,7 +59,6 @@ impl KeptSource {
             stamp: self.stamp,
             facts: self.facts.clone(),
             checked,
-            decoded: clone_cell(&self.decoded),
         }
     }
 }
@@ -90,20 +67,6 @@ impl KeptSource {
 pub(super) struct KeptAnswers {
     pub(super) key: String,
     pub(super) bytes: Vec<u8>,
-}
-
-pub(super) fn filled_cell(facts: FactSet) -> OnceLock<FactSet> {
-    let cell = OnceLock::new();
-    let _ = cell.set(facts);
-    cell
-}
-
-fn clone_cell(cell: &OnceLock<FactSet>) -> OnceLock<FactSet> {
-    let out = OnceLock::new();
-    if let Some(facts) = cell.get() {
-        let _ = out.set(facts.clone());
-    }
-    out
 }
 
 /// Facts of one source file or derived table, interned by string index.
@@ -147,19 +110,59 @@ impl StoredFacts {
         Self { strings, relations }
     }
 
-    /// Decodes back into a `FactSet`, sharing one `Arc<str>` per interned string.
-    pub(super) fn decode(&self) -> FactSet {
-        let strings: Vec<Arc<str>> = self.strings.iter().map(|s| Arc::from(s.as_str())).collect();
-        let mut facts = FactSet::new();
+    /// Decodes only relations matching `wanted` (or all if `None`) directly into `target`,
+    /// interning strings across files via `intern`.
+    pub(super) fn decode_wanted_into(
+        &self,
+        target: &mut FactSet,
+        wanted: Option<&FxHashSet<String>>,
+        intern: &mut FxHashMap<Arc<str>, Arc<str>>,
+    ) {
+        let mut needed_relations = Vec::new();
         for relation in &self.relations {
-            let Some(name) = static_relation(&relation.name) else {
+            if let Some(wanted) = wanted
+                && !wanted.contains(relation.name.as_str())
+            {
                 continue;
-            };
-            for row in &relation.rows {
-                facts.insert(name, decode_row(row, &strings));
+            }
+            if let Some(name) = static_relation(&relation.name) {
+                needed_relations.push((name, &relation.rows));
             }
         }
-        facts
+        if needed_relations.is_empty() {
+            return;
+        }
+        let strings: Vec<Arc<str>> = self
+            .strings
+            .iter()
+            .map(|s| {
+                if let Some(existing) = intern.get(s.as_str()) {
+                    Arc::clone(existing)
+                } else {
+                    let arc: Arc<str> = Arc::from(s.as_str());
+                    intern.insert(Arc::clone(&arc), Arc::clone(&arc));
+                    arc
+                }
+            })
+            .collect();
+        for (name, rows) in needed_relations {
+            for row in rows {
+                target.insert(name, decode_row(row, &strings));
+            }
+        }
+    }
+
+    /// Decodes a single named relation's rows without decoding the rest of the file.
+    pub(super) fn decode_relation(&self, relation_name: &str) -> Vec<Vec<FactValue>> {
+        let Some(relation) = self.relations.iter().find(|r| r.name == relation_name) else {
+            return Vec::new();
+        };
+        let strings: Vec<Arc<str>> = self.strings.iter().map(|s| Arc::from(s.as_str())).collect();
+        relation
+            .rows
+            .iter()
+            .map(|row| decode_row(row, &strings))
+            .collect()
     }
 }
 

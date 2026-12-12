@@ -12,7 +12,7 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use semguard_cache::Digest;
 use semguard_graph::FactSet;
-use semguard_lang_ts::{Extraction, Syntax};
+use semguard_lang_ts::{CoreGroups, Extraction, Syntax, SyntaxGroups};
 use serde::{Deserialize, Serialize};
 
 use crate::evaluate::stream::Stream;
@@ -132,22 +132,41 @@ impl<'a> FileChecks<'a> {
         self.rules.is_empty()
     }
 
-    /// Whether files are extracted with their syntax: if a rule checks them.
+    /// Whether files are extracted with their syntax: only the syntax groups read by
+    /// the active rules, plus source spans when any rule has a focus.
     #[must_use]
     pub fn syntax(&self) -> Syntax {
         if self.is_empty() {
             Syntax::Unwanted
         } else {
-            Syntax::Wanted
+            let source_spans = self
+                .rules
+                .iter()
+                .any(|rule| rule.focuses.iter().any(Option::is_some));
+            let relations = self
+                .rules
+                .iter()
+                .flat_map(|rule| rule.relations.iter().map(String::as_str));
+            Syntax::Only(SyntaxGroups::for_relations(relations, source_spans))
         }
     }
 
-    /// How files are extracted for these checks: with their syntax if one reads it.
+    /// How files are extracted for these checks: with only the syntax groups their rules read.
     #[must_use]
     pub fn extraction(&self) -> Extraction {
         Extraction {
             syntax: self.syntax(),
         }
+    }
+
+    /// The minimal non-syntax TypeScript phases needed by these file checks alone.
+    #[must_use]
+    pub fn core_groups(&self) -> CoreGroups {
+        let relations = self
+            .rules
+            .iter()
+            .flat_map(|rule| rule.relations.iter().map(String::as_str));
+        CoreGroups::for_relations(relations, self.syntax().groups())
     }
 
     /// Each rule's key, in the order [`Self::check`] answers them.

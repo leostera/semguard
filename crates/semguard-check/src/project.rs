@@ -340,6 +340,7 @@ impl Project {
         let mut wanted = self.wanted_for(&running);
         wanted.core = ON_DEMAND_RELATIONS.to_vec();
         wanted.rust = semguard_lang_rust::Wanted::all();
+        wanted.ts_project = None;
         self.analyze_tree(&self.root, cache, inputs, &wanted)
     }
 
@@ -367,6 +368,7 @@ impl Project {
             types: reads(rules, types::RELATION),
             rust: semguard_lang_rust::Wanted::only(|relation| reads(rules, relation)),
             core: on_demand(|relation| reads(rules, relation)),
+            ts_project: Some(ts_project_wanted(rules)),
             files: FileRules::of(&self.running()),
             stream: None,
         }
@@ -445,7 +447,14 @@ impl Project {
                 walked: &walked,
                 files: &wanted.files.typescript,
             };
-            let ts = self.typescript(&place, inputs, &mut stages, &mut facts, wanted.stream)?;
+            let ts = self.typescript(
+                &place,
+                inputs,
+                &mut stages,
+                &mut facts,
+                wanted.ts_project.as_ref(),
+                wanted.stream,
+            )?;
             add_files(&mut file_stats, ts.files);
             checked.extend(ts.checked);
         }
@@ -649,6 +658,7 @@ impl Project {
         inputs: &Inputs,
         stages: &mut Stages,
         facts: &mut FactSet,
+        wanted_project: Option<&rustc_hash::FxHashSet<String>>,
         stream: Option<&Stream<'_>>,
     ) -> Result<TypeScript, Error> {
         let Place {
@@ -661,13 +671,13 @@ impl Project {
         let walk = semguard_lang_ts::Walk::from_walked(walked);
         let extracted = match home {
             None => stages.time("ts.extract", || {
-                typescript::in_memory(tree, &walk, &checks, inputs)
+                typescript::in_memory(tree, &walk, &checks, wanted_project, inputs)
             })?,
             Some((home, id)) => {
                 let cache = FileCache::open(home, id, tree, &semguard_lang_ts::extractor_key())
                     .remembering(self.memory.as_deref());
                 stages.time("ts.sync", || {
-                    typescript::sync(&cache, tree, &walk, &checks, inputs)
+                    typescript::sync(&cache, tree, &walk, &checks, wanted_project, inputs)
                 })?
             }
         };
@@ -951,6 +961,9 @@ struct Wanted<'r> {
     /// Those of the core relations derived on demand that are read: deriving all of them
     /// is most of deriving the core facts of a large graph.
     core: Vec<&'static str>,
+    /// Project-wide relations read by project-scoped rules for TypeScript, or `None` when
+    /// all non-syntax facts are wanted (e.g. `semguard facts`).
+    ts_project: Option<rustc_hash::FxHashSet<String>>,
     /// The rules that check each file, with its syntax.
     files: FileRules<'r>,
     stream: Option<&'r Stream<'r>>,
@@ -1069,6 +1082,32 @@ fn reads(rules: &[&Rule], relation: &str) -> bool {
         .iter()
         .flat_map(|rule| &rule.relations)
         .any(|read| read == relation)
+}
+
+fn ts_project_wanted(rules: &[&Rule]) -> rustc_hash::FxHashSet<String> {
+    let mut wanted = rustc_hash::FxHashSet::default();
+    let mut needs_defined_at = false;
+    for rule in rules {
+        if rule.scope == Scope::Project {
+            for relation in &rule.relations {
+                wanted.insert(relation.clone());
+            }
+            let binds_file_and_line = rule.queries.len() == 1
+                && rule.variables.iter().any(|v| v == "File")
+                && rule.variables.iter().any(|v| v == "Line");
+            if !binds_file_and_line {
+                needs_defined_at = true;
+            }
+        }
+    }
+    if needs_defined_at {
+        // Store::new uses `defined_at` for site fallback when a rule binds a symbol.
+        wanted.insert("defined_at".to_owned());
+    }
+    if wanted.contains("scc") || wanted.contains("scc_member") {
+        wanted.insert("dep".to_owned());
+    }
+    wanted
 }
 
 /// Those of [`ON_DEMAND_RELATIONS`] that are `read`.
