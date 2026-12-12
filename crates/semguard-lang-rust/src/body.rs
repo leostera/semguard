@@ -6,7 +6,7 @@ use quote::ToTokens;
 use semguard_cache::Digest;
 
 use crate::summary::{Body, Field, Forward, Function, ItemIx, Param};
-use crate::syntax::{line, line_end, rust_path};
+use crate::syntax::{line, line_end, path_string, rust_path, visibility};
 
 /// Summarizes function `item`.
 pub fn function(item: ItemIx, sig: &syn::Signature, body: Option<&syn::Block>) -> Function {
@@ -69,6 +69,12 @@ pub fn fields<'a>(item: ItemIx, fields: impl IntoIterator<Item = &'a syn::Field>
                 .as_ref()
                 .map_or_else(|| index.to_string(), ToString::to_string),
             ty: text(&field.ty),
+            visibility: visibility(&field.vis),
+            attributes: field
+                .attrs
+                .iter()
+                .map(|attr| path_string(attr.path()))
+                .collect(),
         })
         .collect()
 }

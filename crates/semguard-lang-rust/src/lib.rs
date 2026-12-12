@@ -267,6 +267,16 @@ pub const RELATIONS: &[Relation] = &[
         "Struct or variant `S`'s field `I`: its name (or `I`, for a tuple field) and its type as written.",
     ),
     Relation::new(
+        "rust:field_attribute",
+        &["S", "I", "Attr"],
+        "Attribute path `Attr` on struct, union or variant `S`'s field `I` (as written: `serde`, `debug`, `cfg`).",
+    ),
+    Relation::new(
+        "rust:field_visibility",
+        &["S", "I", "Vis"],
+        "Visibility of struct, union or variant `S`'s field `I`: `pub`, `pub(crate)`, `pub(super)`, `pub(in ...)` or `private`.",
+    ),
+    Relation::new(
         "rust:literal",
         &["S", "Kind", "Text", "File", "Line"],
         "A literal written in `S`, outside macro calls: `str` (its value, up to 100 characters), `int` or `float` (its digits).",

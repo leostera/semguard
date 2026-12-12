@@ -633,3 +633,96 @@ use inner::hidden;
         "private use is not a re-export: {reexports:?}"
     );
 }
+
+#[test]
+fn field_attributes_visibility_and_raw_ast_details_are_facts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(root, "Cargo.toml", "[package]\nname = \"app\"\n");
+    let source = r#"#![deny(clippy::cast_possible_truncation)]
+
+use std::collections::HashMap as MyMap;
+
+#[derive(Debug)]
+pub struct Config {
+    #[serde(default)]
+    pub retries: u32,
+    #[debug("{:?}", url.as_str())]
+    pub(crate) url: String,
+    secret: String,
+}
+
+pub enum Msg {
+    Data {
+        #[serde(rename = "v")]
+        x: u8,
+    },
+    Pair(#[serde(default)] u8),
+}
+
+pub fn handle(m: Msg, cfg: &Config) -> u8 {
+    let _ = format!("hi {}", b"ok".len());
+    let _ = cfg.retries;
+    match m {
+        Msg::Data { x } => x,
+        Msg::Pair(v) => v,
+    }
+}
+"#;
+    write(root, "src/lib.rs", source);
+
+    // Project-level field attributes and visibility (Issue #9 & #6)
+    let facts = analyze(root).facts;
+    let has = |relation: &str, row: &str| {
+        let found = rows(&facts, relation);
+        assert!(
+            found.contains(&row.to_owned()),
+            "no {relation}({row}) in {found:#?}"
+        );
+    };
+    has("rust:field_attribute", "app::Config 0 serde");
+    has("rust:field_attribute", "app::Config 1 debug");
+    has("rust:field_attribute", "app::Msg::Data 0 serde");
+    has("rust:field_attribute", "app::Msg::Pair 0 serde");
+    has("rust:field_visibility", "app::Config 0 pub");
+    has("rust:field_visibility", "app::Config 1 pub(crate)");
+    has("rust:field_visibility", "app::Config 2 private");
+
+    // Per-file raw_ast syntax facts (Issue #6)
+    let syntax = semguard_lang_rust::syntax_facts("src/lib.rs", source);
+    let node_texts: Vec<(String, String)> = syntax
+        .get("rust:text")
+        .iter()
+        .filter_map(|trow| {
+            let [FactValue::Int(id), FactValue::Str(text)] = trow.as_slice() else {
+                return None;
+            };
+            let kind = syntax.get("rust:node").iter().find_map(|nrow| {
+                let [FactValue::Int(nid), FactValue::Str(kind), ..] = nrow.as_slice() else {
+                    return None;
+                };
+                (*nid == *id).then(|| kind.to_string())
+            })?;
+            Some((kind, text.to_string()))
+        })
+        .collect();
+    let has_node_text = |kind: &str, text: &str| {
+        assert!(
+            node_texts.iter().any(|(k, t)| k == kind && t == text),
+            "missing ({kind}, {text:?}) in {node_texts:#?}"
+        );
+    };
+    has_node_text("Attribute", "#![deny(clippy::cast_possible_truncation)]");
+    has_node_text("Attribute", "#[serde(default)]");
+    has_node_text("Attribute", "#[debug(\"{:?}\", url.as_str())]");
+    has_node_text("UseRename", "HashMap as MyMap");
+    has_node_text("UseAlias", "MyMap");
+    has_node_text("Field", "retries");
+    has_node_text("Visibility", "pub");
+    has_node_text("Visibility", "pub(crate)");
+    has_node_text("ExprField", "retries");
+    has_node_text("ExprLit", "\"hi {}\"");
+    has_node_text("ExprLit", "b\"ok\"");
+    has_node_text("PatStruct", "Msg::Data");
+    has_node_text("PatTupleStruct", "Msg::Pair");
+}

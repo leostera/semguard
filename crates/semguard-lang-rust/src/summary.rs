@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 /// The summary format's version: part of the cache key.
-pub const VERSION: u32 = 17;
+pub const VERSION: u32 = 18;
 
 /// What one file declares and names.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,6 +234,9 @@ pub struct Field {
     /// Its name, or its index for a tuple field.
     pub name: String,
     pub ty: String,
+    pub visibility: Visibility,
+    /// Attribute paths on the field (e.g. `serde`, `debug`, `cfg`).
+    pub attributes: Vec<String>,
 }
 
 /// Strings longer than this are fixtures or prose, not constants a rule asks about.

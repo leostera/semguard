@@ -12,7 +12,7 @@ use crate::summary::{
     FileSummary, Item, ItemIx, ItemKind, Literal, LiteralKind, MAX_LITERAL, MethodCall, PathKind,
     PathRef, RustPath, Scope, Use, UseKind, Visibility,
 };
-use crate::syntax::{line, rust_path};
+use crate::syntax::{line, path_string, rust_path, visibility};
 
 /// Summarizes a file. Never fails: a file that isn't UTF-8 or doesn't parse is a summary
 /// with only an [`FileSummary::error`].
@@ -90,10 +90,6 @@ struct Extractor {
     in_macro: u32,
 }
 
-fn path_string(path: &syn::Path) -> String {
-    rust_path(path).display()
-}
-
 /// The path of a type that names one (`Foo<T>`, `&Foo`, `(Foo)`), else `None`.
 fn type_path(ty: &syn::Type) -> Option<&syn::Path> {
     match ty {
@@ -102,22 +98,6 @@ fn type_path(ty: &syn::Type) -> Option<&syn::Path> {
         syn::Type::Paren(paren) => type_path(&paren.elem),
         syn::Type::Group(group) => type_path(&group.elem),
         _ => None,
-    }
-}
-
-fn visibility(vis: &syn::Visibility) -> Visibility {
-    match vis {
-        syn::Visibility::Public(_) => Visibility::Public,
-        syn::Visibility::Inherited => Visibility::Private,
-        syn::Visibility::Restricted(restricted) => {
-            let path = path_string(&restricted.path);
-            match path.as_str() {
-                "crate" => Visibility::Crate,
-                "super" => Visibility::Super,
-                "self" => Visibility::Private,
-                _ => Visibility::In(path),
-            }
-        }
     }
 }
 

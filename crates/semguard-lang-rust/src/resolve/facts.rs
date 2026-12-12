@@ -69,7 +69,10 @@ impl<'a> Builder<'a> {
     /// a function passes its parameters on to.
     pub(super) fn body_facts(&mut self) {
         let functions = self.wanted.any(&FUNCTION_RELATIONS);
-        let fields = self.wanted.wants("rust:field");
+        let want_field = self.wanted.wants("rust:field");
+        let want_field_attr = self.wanted.wants("rust:field_attribute");
+        let want_field_vis = self.wanted.wants("rust:field_visibility");
+        let fields = want_field || want_field_attr || want_field_vis;
         let literals = self.wanted.wants("rust:literal");
         let mut atoms = Atoms::default();
         for instance in 0..self.tree.instances.len() {
@@ -88,15 +91,36 @@ impl<'a> Builder<'a> {
                 let Some(symbol) = self.item_symbols[instance][field.item as usize] else {
                     continue;
                 };
-                self.facts.insert(
-                    "rust:field",
-                    vec![
-                        Arc::clone(&self.graph.symbol(symbol).id).into(),
-                        field.index.into(),
-                        atoms.get(&field.name),
-                        atoms.get(&field.ty),
-                    ],
-                );
+                let id: FactValue = Arc::clone(&self.graph.symbol(symbol).id).into();
+                if want_field {
+                    self.facts.insert(
+                        "rust:field",
+                        vec![
+                            id.clone(),
+                            field.index.into(),
+                            atoms.get(&field.name),
+                            atoms.get(&field.ty),
+                        ],
+                    );
+                }
+                if want_field_vis {
+                    self.facts.insert(
+                        "rust:field_visibility",
+                        vec![
+                            id.clone(),
+                            field.index.into(),
+                            field.visibility.as_fact().as_str().into(),
+                        ],
+                    );
+                }
+                if want_field_attr {
+                    for attr in &field.attributes {
+                        self.facts.insert(
+                            "rust:field_attribute",
+                            vec![id.clone(), field.index.into(), atoms.get(attr)],
+                        );
+                    }
+                }
             }
             let file = self.file(instance);
             let literals = if literals { &summary.literals[..] } else { &[] };

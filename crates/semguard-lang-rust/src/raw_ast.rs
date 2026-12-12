@@ -9,7 +9,7 @@ use syn::parse::Parser as _;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 
-use crate::syntax::{line, line_end};
+use crate::syntax::{line, line_end, visibility};
 
 /// Maximum byte length of atomic node text emitted into `rust:text`.
 const MAX_TEXT: usize = 200;
@@ -84,6 +84,7 @@ pub fn extract(file: &syn::File, text: &str) -> RawAst {
     };
     let total_lines = u32::try_from(text.lines().count().max(1)).unwrap_or(u32::MAX);
     let root_id = emitter.push_raw("File", 1, total_lines, file.items.len(), None);
+    emitter.emit_attrs(&file.attrs, root_id);
     emitter.emit_items(&file.items, root_id, "items");
     RawAst {
         root_id: Some(root_id),
@@ -198,16 +199,58 @@ impl RawEmitter<'_> {
         });
     }
 
+    fn push_span_text(&mut self, id: u32, start: Span, end: Span) {
+        let range = start.byte_range().start..end.byte_range().end;
+        if let Some(slice) = self.text.get(range) {
+            self.push_text(id, slice.trim());
+        }
+    }
+
     fn emit_attrs(&mut self, attrs: &[syn::Attribute], parent: u32) {
         for (ix, attr) in attrs.iter().enumerate() {
             let ix = u32::try_from(ix).unwrap_or(u32::MAX);
-            self.push_span(
+            let close = attr.bracket_token.span.close();
+            let id = self.push_span(
                 "Attribute",
                 attr.pound_token.span,
-                attr.bracket_token.span.close(),
+                close,
                 0,
                 Some((parent, "attrs", ix)),
             );
+            self.push_span_text(id, attr.pound_token.span, close);
+        }
+    }
+
+    fn emit_fields(&mut self, fields: &syn::Fields, parent: u32) {
+        self.emit_fields_iter(fields.iter(), parent);
+    }
+
+    fn emit_fields_iter<'f>(&mut self, fields: impl Iterator<Item = &'f syn::Field>, parent: u32) {
+        for (ix, f) in fields.enumerate() {
+            let start = f
+                .ident
+                .as_ref()
+                .map_or_else(|| f.ty.span(), syn::Ident::span);
+            let end = f.ty.span();
+            let fid = self.push_span(
+                "Field",
+                start,
+                end,
+                0,
+                Some((parent, "fields", u32::try_from(ix).unwrap_or(u32::MAX))),
+            );
+            let name = f
+                .ident
+                .as_ref()
+                .map_or_else(|| ix.to_string(), ToString::to_string);
+            self.push_text(fid, &name);
+            self.emit_attrs(&f.attrs, fid);
+            if !matches!(f.vis, syn::Visibility::Inherited) {
+                let vis_span = f.vis.span();
+                let vid =
+                    self.push_span("Visibility", vis_span, vis_span, 0, Some((fid, "vis", 0)));
+                self.push_text(vid, &visibility(&f.vis).as_fact());
+            }
         }
     }
 
@@ -363,41 +406,83 @@ impl RawEmitter<'_> {
     }
 
     fn emit_other_item(&mut self, item: &syn::Item, parent: u32, field: &'static str, ix: u32) {
-        let (kind, start, end) = match item {
+        let (kind, start, end, children) = match item {
             syn::Item::Struct(s) => {
                 let end = match (&s.fields, s.semi_token) {
                     (syn::Fields::Named(f), _) => f.brace_token.span.close(),
                     (_, Some(semi)) => semi.spans[0],
                     _ => s.ident.span(),
                 };
-                ("ItemStruct", s.struct_token.span, end)
+                ("ItemStruct", s.struct_token.span, end, s.fields.len())
             }
-            syn::Item::Enum(e) => ("ItemEnum", e.enum_token.span, e.brace_token.span.close()),
+            syn::Item::Enum(e) => (
+                "ItemEnum",
+                e.enum_token.span,
+                e.brace_token.span.close(),
+                e.variants.len(),
+            ),
             syn::Item::Union(u) => (
                 "ItemUnion",
                 u.union_token.span,
                 u.fields.brace_token.span.close(),
+                u.fields.named.len(),
             ),
-            syn::Item::Type(t) => ("ItemType", t.type_token.span, t.semi_token.spans[0]),
+            syn::Item::Type(t) => ("ItemType", t.type_token.span, t.semi_token.spans[0], 0),
             syn::Item::ExternCrate(e) => (
                 "ItemExternCrate",
                 e.extern_token.span,
                 e.semi_token.spans[0],
+                0,
             ),
             syn::Item::ForeignMod(f) => (
                 "ItemForeignMod",
                 f.abi.extern_token.span,
                 f.brace_token.span.close(),
+                0,
             ),
-            syn::Item::TraitAlias(t) => {
-                ("ItemTraitAlias", t.trait_token.span, t.semi_token.spans[0])
-            }
+            syn::Item::TraitAlias(t) => (
+                "ItemTraitAlias",
+                t.trait_token.span,
+                t.semi_token.spans[0],
+                0,
+            ),
             _ => return,
         };
-        let id = self.push_span(kind, start, end, 0, Some((parent, field, ix)));
+        let id = self.push_span(kind, start, end, children, Some((parent, field, ix)));
         // Link named declarations whose `Item.byte_start` is their ident's start.
         if let Some(ident) = item_ident(item) {
             self.link_decl(id, ident.span());
+        }
+        match item {
+            syn::Item::Struct(s) => {
+                self.emit_attrs(&s.attrs, id);
+                self.emit_fields(&s.fields, id);
+            }
+            syn::Item::Enum(e) => {
+                self.emit_attrs(&e.attrs, id);
+                for (vix, v) in e.variants.iter().enumerate() {
+                    let vid = self.push_span(
+                        "Variant",
+                        v.ident.span(),
+                        v.span(),
+                        v.fields.len(),
+                        Some((id, "variants", u32::try_from(vix).unwrap_or(u32::MAX))),
+                    );
+                    self.link_decl(vid, v.ident.span());
+                    self.push_text(vid, &v.ident.to_string());
+                    self.emit_attrs(&v.attrs, vid);
+                    self.emit_fields(&v.fields, vid);
+                }
+            }
+            syn::Item::Union(u) => {
+                self.emit_attrs(&u.attrs, id);
+                self.emit_fields_iter(u.fields.named.iter(), id);
+            }
+            syn::Item::Type(t) => self.emit_attrs(&t.attrs, id),
+            syn::Item::ExternCrate(e) => self.emit_attrs(&e.attrs, id),
+            syn::Item::ForeignMod(f) => self.emit_attrs(&f.attrs, id),
+            syn::Item::TraitAlias(t) => self.emit_attrs(&t.attrs, id),
+            _ => {}
         }
     }
 
@@ -590,10 +675,26 @@ impl RawEmitter<'_> {
                     "UseRename",
                     r.ident.span(),
                     r.rename.span(),
-                    0,
+                    2,
                     Some((parent, field, ix)),
                 );
-                self.push_text(id, &r.ident.to_string());
+                self.push_text(id, &format!("{} as {}", r.ident, r.rename));
+                let orig = self.push_span(
+                    "UseName",
+                    r.ident.span(),
+                    r.ident.span(),
+                    0,
+                    Some((id, "ident", 0)),
+                );
+                self.push_text(orig, &r.ident.to_string());
+                let alias = self.push_span(
+                    "UseAlias",
+                    r.rename.span(),
+                    r.rename.span(),
+                    0,
+                    Some((id, "rename", 0)),
+                );
+                self.push_text(alias, &r.rename.to_string());
             }
         }
     }
@@ -883,7 +984,18 @@ impl RawEmitter<'_> {
             syn::Expr::Reference(e) => self.emit_expr(&e.expr, id, "expr", 0),
             syn::Expr::RawAddr(e) => self.emit_expr(&e.expr, id, "expr", 0),
             syn::Expr::Cast(e) => self.emit_expr(&e.expr, id, "expr", 0),
-            syn::Expr::Field(e) => self.emit_expr(&e.base, id, "base", 0),
+            syn::Expr::Field(e) => {
+                let member = match &e.member {
+                    syn::Member::Named(ident) => ident.to_string(),
+                    syn::Member::Unnamed(index) => index.index.to_string(),
+                };
+                self.push_text(id, &member);
+                self.emit_expr(&e.base, id, "base", 0);
+            }
+            syn::Expr::Lit(e) => {
+                let span = e.lit.span();
+                self.push_span_text(id, span, span);
+            }
             syn::Expr::Index(e) => {
                 self.emit_expr(&e.expr, id, "expr", 0);
                 self.emit_expr(&e.index, id, "index", 0);
@@ -990,13 +1102,19 @@ impl RawEmitter<'_> {
     fn emit_compound_pat(&mut self, pat: &syn::Pat, parent: u32, field: &'static str, ix: u32) {
         match pat {
             syn::Pat::Struct(p) => {
+                let start = p
+                    .path
+                    .segments
+                    .first()
+                    .map_or_else(|| p.brace_token.span.open(), |s| s.ident.span());
                 let id = self.push_span(
                     "PatStruct",
-                    p.brace_token.span.open(),
+                    start,
                     p.brace_token.span.close(),
                     p.fields.len(),
                     Some((parent, field, ix)),
                 );
+                self.push_text(id, &path_text(&p.path));
                 for (i, f) in p.fields.iter().enumerate() {
                     self.emit_pat(&f.pat, id, "fields", u32::try_from(i).unwrap_or(u32::MAX));
                 }
@@ -1021,13 +1139,19 @@ impl RawEmitter<'_> {
                 self.emit_pats(p.elems.iter(), id, "elems");
             }
             syn::Pat::TupleStruct(p) => {
+                let start = p
+                    .path
+                    .segments
+                    .first()
+                    .map_or_else(|| p.paren_token.span.open(), |s| s.ident.span());
                 let id = self.push_span(
                     "PatTupleStruct",
-                    p.paren_token.span.open(),
+                    start,
                     p.paren_token.span.close(),
                     p.elems.len(),
                     Some((parent, field, ix)),
                 );
+                self.push_text(id, &path_text(&p.path));
                 self.emit_pats(p.elems.iter(), id, "elems");
             }
             syn::Pat::Slice(p) => {

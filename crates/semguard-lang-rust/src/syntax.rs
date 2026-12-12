@@ -2,7 +2,7 @@
 
 use proc_macro2::Span;
 
-use crate::summary::RustPath;
+use crate::summary::{RustPath, Visibility};
 
 /// The line a span starts on.
 pub fn line(span: Span) -> u32 {
@@ -23,5 +23,27 @@ pub fn rust_path(path: &syn::Path) -> RustPath {
             .iter()
             .map(|segment| segment.ident.to_string())
             .collect(),
+    }
+}
+
+/// A path as a `::`-joined string without generic arguments.
+pub fn path_string(path: &syn::Path) -> String {
+    rust_path(path).display()
+}
+
+/// Visibility of an item or field.
+pub fn visibility(vis: &syn::Visibility) -> Visibility {
+    match vis {
+        syn::Visibility::Public(_) => Visibility::Public,
+        syn::Visibility::Inherited => Visibility::Private,
+        syn::Visibility::Restricted(restricted) => {
+            let path = path_string(&restricted.path);
+            match path.as_str() {
+                "crate" => Visibility::Crate,
+                "super" => Visibility::Super,
+                "self" => Visibility::Private,
+                _ => Visibility::In(path),
+            }
+        }
     }
 }
