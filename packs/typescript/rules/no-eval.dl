@@ -4,24 +4,19 @@
 %
 % Source: ESLint no-eval, no-implied-eval
 
-found(File, Line, "eval") :-
-  ts:expr(Call, _, call, eval, File, Line),
-  ts:operand(Call, 0, Callee),
-  ts:expr(Callee, _, name, eval, _, _).
-
-found(File, Line, "new Function") :-
-  ts:expr(_, _, new, "Function", File, Line).
-
 ts_timer_fn(setTimeout).
 ts_timer_fn(setInterval).
 ts_str_kind(string).
 ts_str_kind(template).
 
-found(File, Line, Fn) :-
-  ts:expr(Call, _, call, Fn, File, Line),
-  ts_timer_fn(Fn),
-  ts:argument(Call, 0, Arg),
-  ts:expr(Arg, _, Kind, _, _, _),
-  ts_str_kind(Kind).
+ts:expr(Call, _, call, eval, File, Line),
+ts:operand(Call, 0, Callee),
+ts:expr(Callee, _, name, eval, _, _);
 
-found(File, Line, Kind)
+ts:expr(New, _, new, "Function", File, Line);
+
+ts:expr(Call, _, call, Fn, File, Line),
+ts_timer_fn(Fn),
+ts:argument(Call, 0, Arg),
+ts:expr(Arg, _, Kind, _, _, _),
+ts_str_kind(Kind)

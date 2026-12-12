@@ -10,6 +10,5 @@ explained(B) :- ts:node(B, "BlockStatement", Start, End, 0), Start < End,
   ts:comment(C, _, _, _, Start), ts:comment_beside(C, before), !ts:comment_beside(C, after).
 explained(B) :- ts:node(B, "BlockStatement", Line, Line, 0),
   ts:comment(C, _, _, _, Line), ts:comment_beside(C, before), ts:comment_beside(C, after).
-found(File, Line) :- ts:node(C, "CatchClause", Line, _, _), ts:parent(B, C),
-  ts:node(B, "BlockStatement", _, _, 0), !explained(B), ts:file(File).
-found(File, Line)
+ts:file(File), ts:node(C, "CatchClause", Line, _, _), ts:parent(B, C),
+ts:node(B, "BlockStatement", _, _, 0), !explained(B)

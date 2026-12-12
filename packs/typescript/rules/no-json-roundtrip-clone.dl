@@ -4,15 +4,12 @@
 %
 % Source: MDN structuredClone; TypeScript best practices
 
-found(File, Line) :-
-  ts:expr(Parse, _, call, parse, File, Line),
-  ts:operand(Parse, 0, ParseMem),
-  ts:operand(ParseMem, 0, Json1),
-  ts:expr(Json1, _, name, "JSON", _, _),
-  ts:argument(Parse, 0, Stringify),
-  ts:expr(Stringify, _, call, stringify, _, _),
-  ts:operand(Stringify, 0, StrMem),
-  ts:operand(StrMem, 0, Json2),
-  ts:expr(Json2, _, name, "JSON", _, _).
-
-found(File, Line)
+ts:expr(Parse, _, call, parse, File, Line),
+ts:operand(Parse, 0, ParseMem),
+ts:operand(ParseMem, 0, Json1),
+ts:expr(Json1, _, name, "JSON", _, _),
+ts:argument(Parse, 0, Stringify),
+ts:expr(Stringify, _, call, stringify, _, _),
+ts:operand(Stringify, 0, StrMem),
+ts:operand(StrMem, 0, Json2),
+ts:expr(Json2, _, name, "JSON", _, _)

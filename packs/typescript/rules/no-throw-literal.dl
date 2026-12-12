@@ -13,12 +13,9 @@ ts_lit_kind(null).
 ts_lit_kind(object).
 ts_lit_kind(array).
 
-found(File, Line) :-
-  ts:file(File),
-  ts:node(T, "ThrowStatement", Line, _, _),
-  ts:parent(ENode, T),
-  ts:expr_node(E, ENode),
-  ts:expr(E, _, Kind, _, _, _),
-  ts_lit_kind(Kind).
-
-found(File, Line)
+ts:file(File),
+ts:node(T, "ThrowStatement", Line, _, _),
+ts:parent(ENode, T),
+ts:expr_node(E, ENode),
+ts:expr(E, _, Kind, _, _, _),
+ts_lit_kind(Kind)

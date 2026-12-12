@@ -222,6 +222,14 @@ impl Store {
     /// # Errors
     /// If datafox can't evaluate the rule's program or a query.
     pub fn answers(&self, rule: &Rule) -> Result<Vec<Vec<(String, Binding)>>, EvalError> {
+        self.answers_by_query(rule)
+            .map(|found| found.into_iter().map(|(_, bindings)| bindings).collect())
+    }
+
+    pub(crate) fn answers_by_query(
+        &self,
+        rule: &Rule,
+    ) -> Result<Vec<(usize, Vec<(String, Binding)>)>, EvalError> {
         let failed = |source| EvalError {
             rule: rule.name.clone(),
             source,
@@ -260,12 +268,12 @@ fn answers<S: FactStore + Sync>(
     environment: &DatafoxEnvironment,
     store: &S,
     rule: &Rule,
-) -> Result<Vec<Vec<(String, Binding)>>, datafox::Error> {
+) -> Result<Vec<(usize, Vec<(String, Binding)>)>, datafox::Error> {
     let config = DatafoxConfig::new(store).with_environment(environment.clone());
     let client = DatafoxClient::new(config)?;
     let mut seen = FxHashSet::default();
     let mut found = Vec::new();
-    for query in &rule.queries {
+    for (query_index, query) in rule.queries.iter().enumerate() {
         for answer in client.eval(query)? {
             let bindings: Vec<(String, Binding)> = rule
                 .variables
@@ -273,7 +281,7 @@ fn answers<S: FactStore + Sync>(
                 .filter_map(|variable| Some((variable.clone(), binding(answer.lookup(variable)?))))
                 .collect();
             if seen.insert(bindings.clone()) {
-                found.push(bindings);
+                found.push((query_index, bindings));
             }
         }
     }

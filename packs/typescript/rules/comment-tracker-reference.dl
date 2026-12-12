@@ -4,4 +4,4 @@
 %
 % surrealdb: "No references to a specific PR, review comment, branch, ticket, or
 % commit". grafana: "Never include links (Slack, GitHub, Jira, etc.) in code comments."
-ts:comment(_, _, Text, File, Line), matchesRegex(Text, "(?i)(\b(pr|pull request|issue|ticket)\s*#\d+|github[.]com/\S+/(pull|issues)/\d+|slack[.]com/|atlassian[.]net/|linear[.]app/|\bper (the )?(review|reviewer|discussion)\b|\bas (you|the user) (asked|requested)\b)")
+ts:comment(C, _, Text, File, Line), matchesRegex(Text, "(?i)(\b(pr|pull request|issue|ticket)\s*#\d+|github[.]com/\S+/(pull|issues)/\d+|slack[.]com/|atlassian[.]net/|linear[.]app/|\bper (the )?(review|reviewer|discussion)\b|\bas (you|the user) (asked|requested)\b)")

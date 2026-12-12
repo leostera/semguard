@@ -4,4 +4,4 @@
 %
 % anti-slop: "a vague TODO is noise. It names a feeling (this could be better) instead
 % of a task". desloppify: TODO/FIXME/HACK comments.
-ts:comment(_, _, Text, File, Line), notContains(Text, "http"), matchesRegex(Text, "(?i)^(todo|fixme|xxx)\b\S*\s*(\S+\s*){0,2}$|^(todo|fixme)\b\S*\s*(clean ?up|refactor|improve|fix (this|later|me|it)|optimi[sz]e|make (this|it) better|needs refactoring)\W*$")
+ts:comment(C, _, Text, File, Line), notContains(Text, "http"), matchesRegex(Text, "(?i)^(todo|fixme|xxx)\b\S*\s*(\S+\s*){0,2}$|^(todo|fixme)\b\S*\s*(clean ?up|refactor|improve|fix (this|later|me|it)|optimi[sz]e|make (this|it) better|needs refactoring)\W*$")

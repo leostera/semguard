@@ -1,4 +1,4 @@
 % No em dashes in comments.
 %
 % poteto's unslop counts them as a tell. Off by default: it is taste.
-ts:comment(_, _, Text, File, Line), contains(Text, "—")
+ts:comment(C, _, Text, File, Line), contains(Text, "—")

@@ -8,4 +8,4 @@
 % A file's header, a license and the like, is the comment lines it opens with.
 header(File, Line) :- ts:comment(_, _, _, File, Line), Line < 2.
 header(File, Line) :- header(File, Above), ts:comment(_, _, _, File, Line), (Above + 1) = Line.
-ts:comment(_, _, Text, File, Line), matchesRegex(Text, "^[-=*#~_/+]{5,}|^[A-Z][A-Z0-9]{5,}:?$|^[A-Z][A-Z0-9]*( [A-Z0-9]+){1,2}:?$|^[-=*#/]{3,} .* [-=*#/]{3,}$"), notMatchesRegex(Text, "^(SAFETY|NOTE|TODO|FIXME|WARNING|HACK|XXX|IMPORTANT|DEPRECATED|MARK)\b"), !header(File, Line)
+ts:comment(C, _, Text, File, Line), matchesRegex(Text, "^[-=*#~_/+]{5,}|^[A-Z][A-Z0-9]{5,}:?$|^[A-Z][A-Z0-9]*( [A-Z0-9]+){1,2}:?$|^[-=*#/]{3,} .* [-=*#/]{3,}$"), notMatchesRegex(Text, "^(SAFETY|NOTE|TODO|FIXME|WARNING|HACK|XXX|IMPORTANT|DEPRECATED|MARK)\b"), !header(File, Line)

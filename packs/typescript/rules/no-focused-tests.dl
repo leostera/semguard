@@ -6,5 +6,5 @@ suite(describe). suite(it). suite(test). suite(context).
 focused(fit). focused(fdescribe).
 ts:expr(Call, _, call, only, File, Line), ts:operand(Call, 0, Member), ts:operand(Member, 0, Name),
 ts:expr(Name, _, name, Suite, _, _), suite(Suite);
-ts:expr(_, _, call, Focused, File, Line), focused(Focused),
+ts:expr(Call, _, call, Focused, File, Line), focused(Focused),
 matchesRegex(File, "(^|/)(__tests__|__mocks__|tests?|spec|e2e)/|[.](test|spec|e2e)[.][cm]?[jt]sx?$")

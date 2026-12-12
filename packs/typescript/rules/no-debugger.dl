@@ -1,4 +1,4 @@
 % No `debugger` statements left in code.
 %
 % desloppify: vestigial debug code.
-ts:statement(_, _, debugger, File, Line)
+ts:statement(S, _, debugger, File, Line)

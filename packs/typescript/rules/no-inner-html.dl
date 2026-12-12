@@ -7,20 +7,13 @@
 ts_html_prop("innerHTML").
 ts_html_prop("outerHTML").
 
-found(File, Line, Prop) :-
-  ts:file(File),
-  ts:expr(Assign, _, assign, _, File, Line),
+ts_inner_html_assign(Assign, File, Line) :-
   ts:expr_node(Assign, AssignNode),
   ts:parent(TargetNode, AssignNode),
   ts:node(TargetNode, "StaticMemberExpression", Line, _, _),
   ts:identifier(Prop, member, File, Line),
   ts_html_prop(Prop).
 
-found(File, Line, "insertAdjacentHTML") :-
-  ts:expr(_, _, call, insertAdjacentHTML, File, Line).
-
-found(File, Line, "dangerouslySetInnerHTML") :-
-  ts:property(Obj, dangerouslySetInnerHTML, _),
-  ts:expr(Obj, _, _, _, File, Line).
-
-found(File, Line, Sink)
+ts:expr(Assign, _, assign, _, File, Line), ts_inner_html_assign(Assign, File, Line);
+ts:expr(Call, _, call, insertAdjacentHTML, File, Line);
+ts:property(Obj, dangerouslySetInnerHTML, _), ts:expr(Obj, _, _, _, File, Line)

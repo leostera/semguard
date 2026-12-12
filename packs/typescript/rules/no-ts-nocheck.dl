@@ -1,4 +1,4 @@
 % No `@ts-nocheck`: it turns the checker off for the whole file.
 %
 % desloppify: "@ts-nocheck disables all type checking". orm: "never use `@ts-nocheck`".
-ts:comment(_, _, Text, File, Line), startsWith(Text, "@ts-nocheck")
+ts:comment(C, _, Text, File, Line), startsWith(Text, "@ts-nocheck")

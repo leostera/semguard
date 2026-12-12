@@ -4,4 +4,4 @@
 %
 % poteto's principles: "Migrate callers, then delete legacy APIs". desloppify:
 % workaround tags.
-ts:comment(_, _, Text, File, Line), matchesRegex(Text, "(?i)\b(backwards?[- ]compat\w*|kept for compat\w*|legacy (path|fallback|support|code|behaviou?r|mode|alias|wrapper|shim|implementation|version)s?|(temporary|compat(ibility)?|transition(al)?) (shim|wrapper|alias)|kept (around )?(for|until) (the )?(old|existing) callers)\b")
+ts:comment(C, _, Text, File, Line), matchesRegex(Text, "(?i)\b(backwards?[- ]compat\w*|kept for compat\w*|legacy (path|fallback|support|code|behaviou?r|mode|alias|wrapper|shim|implementation|version)s?|(temporary|compat(ibility)?|transition(al)?) (shim|wrapper|alias)|kept (around )?(for|until) (the )?(old|existing) callers)\b")

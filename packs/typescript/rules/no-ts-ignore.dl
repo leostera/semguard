@@ -2,4 +2,4 @@
 %
 % An ignore outlives the error it hid. desloppify: "@ts-ignore / @ts-expect-error". orm:
 % "Never use `@ts-nocheck`".
-ts:comment(_, _, Text, File, Line), startsWith(Text, "@ts-ignore")
+ts:comment(C, _, Text, File, Line), startsWith(Text, "@ts-ignore")

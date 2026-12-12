@@ -4,18 +4,15 @@
 %
 % Source: desloppify; semguard error-handling guidelines
 
-found(File, Line) :-
-  ts:file(File),
-  ts:node(Catch, "CatchClause", Line, _, _),
-  ts:parent(Block, Catch),
-  ts:node(Block, "BlockStatement", _, _, 1),
-  ts:parent(Stmt, Block),
-  ts:node(Stmt, "ExpressionStatement", _, _, _),
-  ts:parent(CallNode, Stmt),
-  ts:expr_node(Call, CallNode),
-  ts:expr(Call, _, call, _, _, _),
-  ts:operand(Call, 0, Mem),
-  ts:operand(Mem, 0, Console),
-  ts:expr(Console, _, name, console, _, _).
-
-found(File, Line)
+ts:file(File),
+ts:node(Catch, "CatchClause", Line, _, _),
+ts:parent(Block, Catch),
+ts:node(Block, "BlockStatement", _, _, 1),
+ts:parent(Stmt, Block),
+ts:node(Stmt, "ExpressionStatement", _, _, _),
+ts:parent(CallNode, Stmt),
+ts:expr_node(Call, CallNode),
+ts:expr(Call, _, call, _, _, _),
+ts:operand(Call, 0, Mem),
+ts:operand(Mem, 0, Console),
+ts:expr(Console, _, name, console, _, _)

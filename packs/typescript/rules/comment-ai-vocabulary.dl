@@ -2,4 +2,4 @@
 %
 % poteto's unslop: "AI vocabulary (delve, crucial, tapestry, ...)", "significance
 % inflation". Off by default: people use these words too.
-ts:comment(_, _, Text, File, Line), matchesRegex(Text, "(?i)\b(delve|tapestry|seamless(ly)?|leverag(e|es|ed|ing)|pivotal|meticulous(ly)?|streamlin(e|es|ed|ing)|robust(ly)?|showcas(e|es|ing)|elevat(e|es|ing)|empower(s|ing)?|cutting-edge|game-?changer|best-in-class)\b")
+ts:comment(C, _, Text, File, Line), matchesRegex(Text, "(?i)\b(delve|tapestry|seamless(ly)?|leverag(e|es|ed|ing)|pivotal|meticulous(ly)?|streamlin(e|es|ed|ing)|robust(ly)?|showcas(e|es|ing)|elevat(e|es|ing)|empower(s|ing)?|cutting-edge|game-?changer|best-in-class)\b")

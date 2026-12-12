@@ -204,7 +204,7 @@ pub struct Rule {
     /// Every relation the queries read, semguard's or not.
     pub reads: Vec<String>,
     pub scope: Scope,
-    pub(crate) focus: Option<Focus>,
+    pub(crate) focuses: Vec<Option<Focus>>,
     /// The digest of its name, its source and the library's: what it finds in a file is
     /// kept under it.
     pub digest: Digest,
@@ -569,10 +569,10 @@ pub fn parse(
         ignore: header.ignore,
         path: path.to_path_buf(),
         program,
-        focus: if scope == Scope::File(Language::TypeScript) {
+        focuses: if scope == Scope::File(Language::TypeScript) {
             Focus::for_queries(&queries)
         } else {
-            None
+            Vec::new()
         },
         queries,
         variables,

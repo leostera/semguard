@@ -3,5 +3,4 @@
 % A non-null assertion is an `as` that crashes later. poteto's ts-best-practices, on the
 % narrowing hierarchy: casts are the last resort. desloppify: "Non-null assertions
 % (!.)".
-found(File, Line) :- ts:node(_, "TSNonNullExpression", Line, _, _), ts:file(File).
-found(File, Line)
+ts:file(File), ts:node(N, "TSNonNullExpression", Line, _, _)

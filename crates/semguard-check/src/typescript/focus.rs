@@ -60,12 +60,17 @@ pub(super) fn locate(
     path: &str,
     text: &str,
     rules: &[&Rule],
-    found: &mut [Vec<Answer>],
+    found: &mut [Vec<(usize, Answer)>],
 ) {
     let source = OnceCell::new();
     for (rule, answers) in rules.iter().zip(found) {
-        let Some(focus) = &rule.focus else { continue };
-        for answer in answers {
+        if rule.focuses.iter().all(Option::is_none) {
+            continue;
+        }
+        for (query_index, answer) in answers {
+            let Some(Some(focus)) = rule.focuses.get(*query_index) else {
+                continue;
+            };
             if let Some(bytes) = bytes(focus, facts, answer)
                 && let Some(site) = &mut answer.site
                 && site.file == path

@@ -10,11 +10,8 @@ ts_fn_kind("Function").
 ts_in_exec(N, Ex) :- ts:parent(N, Ex).
 ts_in_exec(N, Ex) :- ts:parent(N, M), ts:node(M, K, _, _, _), !ts_fn_kind(K), ts_in_exec(M, Ex).
 
-found(File, Line) :-
-  ts:expr(New, _, new, "Promise", File, Line),
-  ts:argument(New, 0, Exec),
-  ts:expr_node(Exec, ExecNode),
-  ts_in_exec(Aw, ExecNode),
-  ts:node(Aw, "AwaitExpression", _, _, _).
-
-found(File, Line)
+ts:expr(New, _, new, "Promise", File, Line),
+ts:argument(New, 0, Exec),
+ts:expr_node(Exec, ExecNode),
+ts_in_exec(Aw, ExecNode),
+ts:node(Aw, "AwaitExpression", _, _, _)

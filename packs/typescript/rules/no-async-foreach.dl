@@ -11,11 +11,8 @@ ts_fn_kind("Function").
 ts_in_cb(N, Cb) :- ts:parent(N, Cb).
 ts_in_cb(N, Cb) :- ts:parent(N, M), ts:node(M, K, _, _, _), !ts_fn_kind(K), ts_in_cb(M, Cb).
 
-found(File, Line) :-
-  ts:expr(Call, _, call, forEach, File, Line),
-  ts:argument(Call, 0, Cb),
-  ts:expr_node(Cb, CbNode),
-  ts_in_cb(Aw, CbNode),
-  ts:node(Aw, "AwaitExpression", _, _, _).
-
-found(File, Line)
+ts:expr(Call, _, call, forEach, File, Line),
+ts:argument(Call, 0, Cb),
+ts:expr_node(Cb, CbNode),
+ts_in_cb(Aw, CbNode),
+ts:node(Aw, "AwaitExpression", _, _, _)

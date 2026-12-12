@@ -1,4 +1,4 @@
 % No URLs written in source: take them from configuration.
 %
 % desloppify: "Hardcoded URL in source code". Tests, and `localhost`, are left alone.
-ts:expr(_, _, string, Text, File, Line), matchesRegex(Text, "^https?://"), notMatchesRegex(Text, "^https?://(localhost|127[.]0[.]0[.]1)"), notMatchesRegex(File, "(^|/)(__tests__|__mocks__|tests?|spec|e2e)/|[.](test|spec|e2e)[.][cm]?[jt]sx?$|(^|/)[^/]*config[^/]*$")
+ts:expr(E, _, string, Text, File, Line), matchesRegex(Text, "^https?://"), notMatchesRegex(Text, "^https?://(localhost|127[.]0[.]0[.]1)"), notMatchesRegex(File, "(^|/)(__tests__|__mocks__|tests?|spec|e2e)/|[.](test|spec|e2e)[.][cm]?[jt]sx?$|(^|/)[^/]*config[^/]*$")

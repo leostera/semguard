@@ -4,11 +4,8 @@
 %
 % Source: eslint-plugin-n no-process-exit
 
-found(File, Line) :-
-  ts:expr(Call, _, call, exit, File, Line),
-  ts:operand(Call, 0, Mem),
-  ts:operand(Mem, 0, Proc),
-  ts:expr(Proc, _, name, process, _, _),
-  notMatchesRegex(File, "(^|/)(scripts?|bin|cli|tools?|__tests__|tests?|spec)/|[.](test|spec)[.][cm]?[jt]sx?$|(^|/)(cli|main)[.][cm]?[jt]sx?$").
-
-found(File, Line)
+ts:expr(Call, _, call, exit, File, Line),
+ts:operand(Call, 0, Mem),
+ts:operand(Mem, 0, Proc),
+ts:expr(Proc, _, name, process, _, _),
+notMatchesRegex(File, "(^|/)(scripts?|bin|cli|tools?|__tests__|tests?|spec)/|[.](test|spec)[.][cm]?[jt]sx?$|(^|/)(cli|main)[.][cm]?[jt]sx?$")

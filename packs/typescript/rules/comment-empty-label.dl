@@ -6,7 +6,7 @@
 %
 % A label is a comment alone: a line of a comment that goes on over lines is part of what
 % it says, whatever its words.
-label(File, Line) :- ts:comment(_, line, Text, File, Line), matchesRegex(Text, "(?i)^((main|core|business|helper) (logic|function|functions|methods?)|helpers?|utils?|entry point|constructor|getters?( and setters)?|setters?|imports?|types?|constants?|initiali[sz]e|init|return( the)? result|step \d+\b.*|end of .*|start of .*)[.:]?$").
-in_paragraph(File, Line) :- label(File, Line), ts:comment(_, line, _, File, Above), (Above + 1) = Line.
-in_paragraph(File, Line) :- label(File, Line), ts:comment(_, line, _, File, Below), (Line + 1) = Below.
-label(File, Line), !in_paragraph(File, Line)
+label(C, File, Line) :- ts:comment(C, line, Text, File, Line), matchesRegex(Text, "(?i)^((main|core|business|helper) (logic|function|functions|methods?)|helpers?|utils?|entry point|constructor|getters?( and setters)?|setters?|imports?|types?|constants?|initiali[sz]e|init|return( the)? result|step \d+\b.*|end of .*|start of .*)[.:]?$").
+in_paragraph(File, Line) :- label(_, File, Line), ts:comment(_, line, _, File, Above), (Above + 1) = Line.
+in_paragraph(File, Line) :- label(_, File, Line), ts:comment(_, line, _, File, Below), (Line + 1) = Below.
+ts:comment(C, line, _, File, Line), label(C, File, Line), !in_paragraph(File, Line)

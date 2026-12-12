@@ -158,12 +158,16 @@ fn extract_checked(
     text: &str,
 ) -> Done {
     let mut facts = semguard_lang_ts::extract(imports, extraction, path, text);
-    let mut found = if checks.is_empty() {
+    let found = if checks.is_empty() {
         Vec::new()
     } else {
-        checks.check(&facts)?
+        let mut indexed = checks.check_indexed(&facts)?;
+        focus::locate(&facts, path, text, checks.rules(), &mut indexed);
+        indexed
+            .into_iter()
+            .map(|answers| answers.into_iter().map(|(_, answer)| answer).collect())
+            .collect()
     };
-    focus::locate(&facts, path, text, checks.rules(), &mut found);
     checks.report_file(&found);
     facts.retain(|relation| !semguard_lang_ts::is_syntax(relation));
     Ok((facts, found))

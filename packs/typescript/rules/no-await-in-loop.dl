@@ -16,10 +16,7 @@ ts_fn_boundary("Function").
 ts_in_loop(N, L) :- ts:parent(N, L), ts:node(L, K, _, _, _), ts_loop_kind(K).
 ts_in_loop(N, L) :- ts:parent(N, M), ts:node(M, K, _, _, _), !ts_fn_boundary(K), ts_in_loop(M, L).
 
-found(File, Line) :-
-  ts:file(File),
-  notMatchesRegex(File, "(^|/)(__tests__|tests?|spec|e2e)/|[.](test|spec|e2e)[.][cm]?[jt]sx?$"),
-  ts:node(Aw, "AwaitExpression", Line, _, _),
-  ts_in_loop(Aw, _).
-
-found(File, Line)
+ts:file(File),
+notMatchesRegex(File, "(^|/)(__tests__|tests?|spec|e2e)/|[.](test|spec|e2e)[.][cm]?[jt]sx?$"),
+ts:node(Aw, "AwaitExpression", Line, _, _),
+ts_in_loop(Aw, _)

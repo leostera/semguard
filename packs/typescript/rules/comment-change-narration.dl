@@ -6,4 +6,4 @@
 % astro: "Never narrate change history". surrealdb: "No change narration", "No in-flight
 % refactoring scaffolding (“for now…”)". pnpm, uv, vitest, warp and ruff say the same
 % (agent-rules corpus).
-ts:comment(_, _, Text, File, Line), matchesRegex(Text, "(?i)\b((this|it|that|the code|this function|this method) used to|previously(,)? (we|this|it|the code) (did|returned|had|used|called)|(this|it|the code) now (uses|does|returns|handles|takes|calls) |was changed to|changed (it|this) to|instead of the old|the old (code|behaviou?r|implementation|version|way)|for now|until .{1,40} lands)\b")
+ts:comment(C, _, Text, File, Line), matchesRegex(Text, "(?i)\b((this|it|that|the code|this function|this method) used to|previously(,)? (we|this|it|the code) (did|returned|had|used|called)|(this|it|the code) now (uses|does|returns|handles|takes|calls) |was changed to|changed (it|this) to|instead of the old|the old (code|behaviou?r|implementation|version|way)|for now|until .{1,40} lands)\b")

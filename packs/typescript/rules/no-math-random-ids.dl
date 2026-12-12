@@ -10,15 +10,15 @@ ts_math_random(Call, Within, File, Line) :-
   ts:operand(Mem, 0, MathObj),
   ts:expr(MathObj, _, name, "Math", _, _).
 
-found(File, Line, Name) :-
-  ts_math_random(_, Within, File, Line),
+ts_id_random(Call) :-
+  ts_math_random(Call, Within, _, _),
   symbol(Within, _, Name),
   matchesRegex(Name, "(?i)(token|secret|password|passwd|key|nonce|salt|otp|auth|session|uuid|id)").
 
-found(File, Line, Name) :-
-  ts_math_random(Call, _, File, Line),
+ts_id_random(Call) :-
+  ts_math_random(Call, _, _, _),
   ts:binding_init(B, Call),
   ts:binding(B, _, _, Name, _, _),
   matchesRegex(Name, "(?i)(token|secret|password|passwd|key|nonce|salt|otp|auth|session|uuid|id)").
 
-found(File, Line, Name)
+ts:expr(Call, _, call, random, File, Line), ts_id_random(Call)

@@ -13,14 +13,14 @@ ts_bare_fetch(Call, File, Line) :-
   ts:expr(Callee, _, name, fetch, _, _),
   notMatchesRegex(File, "(^|/)(__tests__|tests?|spec|e2e|scripts?|examples?)/|[.](test|spec|e2e)[.][cm]?[jt]sx?$").
 
-found(File, Line) :-
-  ts_bare_fetch(Call, File, Line),
+ts_fetch_without_timeout(Call) :-
+  ts_bare_fetch(Call, _, _),
   !ts:argument(Call, 1, _).
 
-found(File, Line) :-
-  ts_bare_fetch(Call, File, Line),
+ts_fetch_without_timeout(Call) :-
+  ts_bare_fetch(Call, _, _),
   ts:argument(Call, 1, Opts),
   ts:expr(Opts, _, object, _, _, _),
   !ts_has_signal(Opts).
 
-found(File, Line)
+ts:expr(Call, _, call, fetch, File, Line), ts_fetch_without_timeout(Call)

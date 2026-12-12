@@ -11,12 +11,10 @@ pub(crate) struct Focus {
 }
 
 impl Focus {
-    pub(crate) fn for_queries(queries: &[Query]) -> Option<Self> {
-        let mut focuses = queries.iter().map(Self::in_query);
-        let first = focuses.next()??;
-        focuses
-            .all(|other| other.as_ref() == Some(&first))
-            .then_some(first)
+    /// One optional focus per query in a rule, so disjunctive queries can name
+    /// different subject variables or relations.
+    pub(crate) fn for_queries(queries: &[Query]) -> Vec<Option<Self>> {
+        queries.iter().map(Self::in_query).collect()
     }
 
     fn in_query(query: &Query) -> Option<Self> {

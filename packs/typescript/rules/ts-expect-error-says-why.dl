@@ -2,4 +2,4 @@
 %
 % orm: "Never use `@ts-expect-error` outside of negative type tests". Write the reason
 % after it: `// @ts-expect-error: the SDK's types lag its API`.
-ts:comment(_, _, Text, File, Line), matchesRegex(Text, "^@ts-expect-error\s*$"), notMatchesRegex(File, "[.]test-d[.]tsx?$")
+ts:comment(C, _, Text, File, Line), matchesRegex(Text, "^@ts-expect-error\s*$"), notMatchesRegex(File, "[.]test-d[.]tsx?$")

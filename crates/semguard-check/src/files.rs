@@ -77,7 +77,7 @@ impl<'a> FileChecks<'a> {
             .iter()
             .map(|rule| {
                 Digest::of_parts([
-                    b"file-answer/2".as_slice(),
+                    b"file-answer/3".as_slice(),
                     rule.digest.as_ref(),
                     extractor.as_bytes(),
                 ])
@@ -172,6 +172,14 @@ impl<'a> FileChecks<'a> {
         self.check_store(store)
     }
 
+    pub(crate) fn check_indexed(
+        &self,
+        facts: &FactSet,
+    ) -> Result<Vec<Vec<(usize, Answer)>>, EvalError> {
+        let store = Store::new(facts, &self.rules).with_environment(self.environment.clone());
+        self.check_store_indexed(store)
+    }
+
     /// What each rule finds in pre-numbered `facts` of one file (e.g., full-AST small
     /// facts), in the order of [`Self::keys`].
     ///
@@ -191,7 +199,18 @@ impl<'a> FileChecks<'a> {
         self.check_store(store)
     }
 
-    fn check_store(&self, mut store: Store) -> Result<Vec<Vec<Answer>>, EvalError> {
+    fn check_store(&self, store: Store) -> Result<Vec<Vec<Answer>>, EvalError> {
+        Ok(self
+            .check_store_indexed(store)?
+            .into_iter()
+            .map(|answers| answers.into_iter().map(|(_, answer)| answer).collect())
+            .collect())
+    }
+
+    fn check_store_indexed(
+        &self,
+        mut store: Store,
+    ) -> Result<Vec<Vec<(usize, Answer)>>, EvalError> {
         let started = Instant::now();
         store.evaluate_library(self.library, &self.rules)?;
         self.add(0, started);
@@ -204,11 +223,16 @@ impl<'a> FileChecks<'a> {
             .map(|(at, rule)| {
                 let started = Instant::now();
                 let answers = store
-                    .answers(rule)?
+                    .answers_by_query(rule)?
                     .into_iter()
-                    .map(|bindings| Answer {
-                        site: store.site(&bindings),
-                        bindings,
+                    .map(|(query_index, bindings)| {
+                        (
+                            query_index,
+                            Answer {
+                                site: store.site(&bindings),
+                                bindings,
+                            },
+                        )
                     })
                     .collect();
                 self.add(at + 1, started);

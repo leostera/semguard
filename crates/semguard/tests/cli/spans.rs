@@ -134,3 +134,46 @@ fn the_relation_distinguishes_a_binding_from_its_value_and_from_raw_nodes() {
         .collect();
     assert_eq!(snippets, ["ordered", "() => cards.sort()", "cards.sort()"]);
 }
+
+#[test]
+fn disjunctive_queries_and_typescript_pack_rules_report_source_spans() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = tempfile::tempdir().unwrap();
+    write(root, "package.json", "{}");
+    write(
+        root,
+        "semguard.toml",
+        "[rules]\npacks = [\"typescript\"]\nwarn = [\"typescript/no-explicit-any\", \"typescript/no-non-null-assertion\"]\n",
+    );
+    write(
+        root,
+        ".semguard/rules/disjunct.dl",
+        "% No eval or debugger.\nts:expr(Call, _, call, eval, File, Line);\nts:statement(Stmt, _, debugger, File, Line)\n",
+    );
+    write(
+        root,
+        "src/app.ts",
+        "export function run(a: any, b: any, xs?: string[]) {\n  eval(\"1\");\n  debugger;\n  return xs![0]!;\n}\n",
+    );
+    let report = json(&semguard(root, home.path(), &["check", "--format", "json"]));
+    let rows = report["violations"].as_array().unwrap();
+
+    let by_rule = |rule: &str| -> Vec<&str> {
+        rows.iter()
+            .filter(|v| v["rule"] == rule)
+            .map(|v| {
+                v["span"]["snippet"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("missing span for {rule}: {v}"))
+            })
+            .collect()
+    };
+
+    assert_eq!(by_rule("typescript/no-explicit-any"), ["any", "any"]);
+    assert_eq!(
+        by_rule("typescript/no-non-null-assertion"),
+        ["xs!", "xs![0]!"]
+    );
+    assert_eq!(by_rule("disjunct"), ["eval(\"1\")", "debugger;"]);
+}
