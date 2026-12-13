@@ -1,6 +1,6 @@
 {
   "name": "semguard",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Checks the project's semguard rules as a turn ends, and has the agent fix the violations the turn introduced.",
   "author": {
     "name": "Leandro Ostera",

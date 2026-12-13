@@ -1,6 +1,6 @@
 {
   "name": "pi-semguard",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Runs `semguard check` when a pi run settles, and has the agent fix the violations it introduced.",
   "type": "module",
   "keywords": [

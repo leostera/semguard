@@ -122,7 +122,7 @@ fail it:
 
 ```yaml
 - uses: actions/checkout@v5
-- uses: leostera/semguard@v0.8
+- uses: leostera/semguard@v0.9
 ```
 
 semguard reads the project as it is, so install its dependencies in a step
