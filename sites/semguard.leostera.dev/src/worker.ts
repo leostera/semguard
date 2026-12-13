@@ -4,6 +4,7 @@
  */
 import { handleGitProxy, handleTarballProxy } from './git-proxy.ts';
 import { agentIndex } from './agent-index.ts';
+import { resolveChangelog } from './changelog/index.ts';
 import { landing } from './landing.ts';
 import { onboarding } from './onboarding.ts';
 import { playground } from './playground.ts';
@@ -43,10 +44,25 @@ export function handle(request: Request): Response | null {
     '/install.md': { body: () => onboarding, headers: MARKDOWN },
   };
   const page = pages[url.pathname];
-  if (!page) return null;
+  if (page) {
+    if (request.method !== 'GET' && request.method !== 'HEAD')
+      return new Response('Method not allowed', { status: 405, headers: { allow: 'GET, HEAD' } });
+    return new Response(request.method === 'HEAD' ? null : page.body(), { headers: page.headers });
+  }
+  const changelog = resolveChangelog(url.pathname);
+  if (!changelog) return null;
   if (request.method !== 'GET' && request.method !== 'HEAD')
     return new Response('Method not allowed', { status: 405, headers: { allow: 'GET, HEAD' } });
-  return new Response(request.method === 'HEAD' ? null : page.body(), { headers: page.headers });
+  if (changelog.redirect) {
+    return new Response(null, {
+      status: changelog.status,
+      headers: { location: changelog.redirect, 'cache-control': 'public, max-age=300' },
+    });
+  }
+  return new Response(request.method === 'HEAD' ? null : (changelog.html ?? ''), {
+    status: changelog.status,
+    headers: HTML,
+  });
 }
 
 export default {
