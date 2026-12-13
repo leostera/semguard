@@ -107,7 +107,7 @@ arborium-dart = { version = "2.18", optional = true }
 arborium-rescript = { version = "2.18", optional = true }
 datafox = { workspace = true, optional = true }
 rustc-hash = { workspace = true, optional = true }
-spock_syntax = { version = "0.15", optional = true }
+spock_syntax = { version = "0.17", optional = true }
 tree-sitter = { workspace = true, optional = true }
 tree-sitter-asm = { version = "0.24", optional = true }
 tree-sitter-bash = { version = "0.25", optional = true }

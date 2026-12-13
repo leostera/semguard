@@ -8,7 +8,9 @@ use semguard_lang::summary::{
     Unknown,
 };
 use spock_syntax::Span;
-use spock_syntax::ast::{AnyBody, Block, Expr, ExprKind, FnItem, Item, ModelEntry, Stmt};
+use spock_syntax::ast::{
+    AnyBody, Block, Expr, ExprKind, FnItem, Item, ModelEntry, Stmt, TypeExprKind, UseImports,
+};
 
 use super::ast::ParsedSpock;
 
@@ -60,19 +62,7 @@ fn push_decl(
 
 fn collect_item(item: &Item, lines: &Lines, summary: &mut FileSummary) {
     match item {
-        Item::Use(u) => {
-            summary.imports.push(Import {
-                path: u
-                    .module
-                    .segments()
-                    .map(|segment| segment.text.clone())
-                    .collect(),
-                alias: u.alias.as_ref().map(|a| a.text.clone()),
-                is_static: false,
-                level: 0,
-                line: lines.line_of(u.span.lo as usize),
-            });
-        }
+        Item::Use(u) => collect_use(u, lines, summary),
         Item::Const(c) => {
             let scope = push_decl(
                 summary,
@@ -116,16 +106,8 @@ fn collect_item(item: &Item, lines: &Lines, summary: &mut FileSummary) {
                 );
             }
         }
-        Item::Impl(imp) => {
-            let parent = summary
-                .decls
-                .iter()
-                .position(|d| d.name == imp.ty.text && d.parent.is_none())
-                .and_then(|idx| u32::try_from(idx).ok());
-            for func in &imp.items {
-                collect_fn(func, parent, lines, summary);
-            }
-        }
+        Item::Trait(tr) => collect_trait(tr, lines, summary),
+        Item::Impl(imp) => collect_impl(imp, lines, summary),
         Item::Fn(func) => collect_fn(func, None, lines, summary),
         Item::Spec(spec) => {
             collect_model_block(&spec.name.text, spec.span, &spec.entries, lines, summary);
@@ -133,6 +115,80 @@ fn collect_item(item: &Item, lines: &Lines, summary: &mut FileSummary) {
         Item::Model(model) => {
             collect_model_block(&model.name.text, model.span, &model.entries, lines, summary);
         }
+    }
+}
+
+fn collect_use(u: &spock_syntax::ast::UseItem, lines: &Lines, summary: &mut FileSummary) {
+    let base: Vec<String> = u
+        .module
+        .segments()
+        .map(|segment| segment.text.clone())
+        .collect();
+    let line = lines.line_of(u.span.lo as usize);
+    match &u.imports {
+        UseImports::Path | UseImports::Glob => {
+            summary.imports.push(Import {
+                path: base,
+                alias: u.alias.as_ref().map(|a| a.text.clone()),
+                is_static: false,
+                level: 0,
+                line,
+            });
+        }
+        UseImports::List(items) => {
+            for select in items {
+                let mut path = base.clone();
+                path.push(select.name.text.clone());
+                summary.imports.push(Import {
+                    path,
+                    alias: select.alias.as_ref().map(|a| a.text.clone()),
+                    is_static: false,
+                    level: 0,
+                    line: lines.line_of(select.span.lo as usize),
+                });
+            }
+        }
+    }
+}
+
+fn collect_trait(tr: &spock_syntax::ast::TraitItem, lines: &Lines, summary: &mut FileSummary) {
+    let parent = push_decl(
+        summary,
+        DeclKind::Interface,
+        tr.name.text.clone(),
+        None,
+        lines,
+        tr.span,
+    );
+    for method in &tr.items {
+        push_decl(
+            summary,
+            DeclKind::Method,
+            method.name.text.clone(),
+            Some(parent),
+            lines,
+            method.span,
+        );
+    }
+}
+
+fn collect_impl(imp: &spock_syntax::ast::ImplItem, lines: &Lines, summary: &mut FileSummary) {
+    let parent = summary
+        .decls
+        .iter()
+        .position(|d| d.name == imp.ty.text && d.parent.is_none())
+        .and_then(|idx| u32::try_from(idx).ok());
+    if let Some(trait_path) = &imp.trait_path {
+        summary.refs.push(NameRef {
+            scope: parent,
+            path: trait_path.segments.iter().map(|s| s.text.clone()).collect(),
+            kind: NameUse::Type,
+            unknown: Unknown::Outside,
+            line: lines.line_of(trait_path.span.lo as usize),
+        });
+    }
+    for func in &imp.items {
+        collect_fn(func, parent, lines, summary);
     }
 }
 
@@ -178,6 +234,30 @@ fn collect_model_entry(entry: &ModelEntry, scope: u32, lines: &Lines, summary: &
         ModelEntry::Const { value, .. } | ModelEntry::Set { value, .. } => {
             collect_expr(value, Some(scope), lines, summary);
         }
+        ModelEntry::Type {
+            ty, target, span, ..
+        } => {
+            let line = lines.line_of(span.lo as usize);
+            summary.refs.push(NameRef {
+                scope: Some(scope),
+                path: ty.segments.iter().map(|s| s.text.clone()).collect(),
+                kind: NameUse::Type,
+                unknown: Unknown::Outside,
+                line,
+            });
+            match &target.kind {
+                TypeExprKind::Path(path, _) | TypeExprKind::AnyTrait(path, _) => {
+                    summary.refs.push(NameRef {
+                        scope: Some(scope),
+                        path: path.segments.iter().map(|s| s.text.clone()).collect(),
+                        kind: NameUse::Type,
+                        unknown: Unknown::Outside,
+                        line: lines.line_of(target.span.lo as usize),
+                    });
+                }
+                _ => {}
+            }
+        }
         ModelEntry::Spec { spec, span } => {
             summary.refs.push(NameRef {
                 scope: Some(scope),
@@ -205,7 +285,7 @@ fn collect_block(block: &Block, scope: Option<u32>, lines: &Lines, summary: &mut
 
 fn collect_expr(expr: &Expr, scope: Option<u32>, lines: &Lines, summary: &mut FileSummary) {
     match &expr.kind {
-        ExprKind::Path(path) => {
+        ExprKind::Path(path) | ExprKind::GenericPath { path, .. } => {
             summary.refs.push(NameRef {
                 scope,
                 path: path.segments.iter().map(|s| s.text.clone()).collect(),
@@ -249,6 +329,9 @@ fn collect_expr(expr: &Expr, scope: Option<u32>, lines: &Lines, summary: &mut Fi
         ExprKind::Match { scrutinee, arms } => {
             collect_expr(scrutinee, scope, lines, summary);
             for arm in arms {
+                if let Some(guard) = &arm.guard {
+                    collect_expr(guard, scope, lines, summary);
+                }
                 collect_expr(&arm.body, scope, lines, summary);
             }
         }
@@ -257,7 +340,9 @@ fn collect_expr(expr: &Expr, scope: Option<u32>, lines: &Lines, summary: &mut Fi
         | ExprKind::Within { body: block, .. } => {
             collect_block(block, scope, lines, summary);
         }
-        ExprKind::Closure { body, .. } => collect_expr(body, scope, lines, summary),
+        ExprKind::Closure { body, .. } | ExprKind::Try(body) => {
+            collect_expr(body, scope, lines, summary);
+        }
         ExprKind::Binary { lhs, rhs, .. } => {
             collect_expr(lhs, scope, lines, summary);
             collect_expr(rhs, scope, lines, summary);

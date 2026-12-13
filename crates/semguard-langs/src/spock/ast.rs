@@ -235,18 +235,8 @@ impl Emitter<'_> {
                     );
                 }
             }
-            Item::Impl(imp) => {
-                let id = self.push_node("impl_item", imp.span, imp.items.len() + 1, Some(edge));
-                self.push_leaf(
-                    "ident",
-                    imp.ty.span,
-                    &imp.ty.text,
-                    ParentEdge::new(id, "ty", 0),
-                );
-                for (i, func) in imp.items.iter().enumerate() {
-                    self.emit_fn(func, ParentEdge::new(id, "item", i + 1));
-                }
-            }
+            Item::Trait(tr) => self.emit_trait(tr, edge),
+            Item::Impl(imp) => self.emit_impl(imp, edge),
             Item::Fn(func) => self.emit_fn(func, edge),
             Item::Spec(spec) => {
                 self.emit_model_block(
@@ -268,6 +258,65 @@ impl Emitter<'_> {
                     edge,
                 );
             }
+        }
+    }
+
+    fn emit_trait(&mut self, tr: &spock_syntax::ast::TraitItem, edge: ParentEdge<'_>) {
+        let id = self.push_node("trait_item", tr.span, tr.items.len() + 1, Some(edge));
+        self.push_leaf(
+            "ident",
+            tr.name.span,
+            &tr.name.text,
+            ParentEdge::new(id, "name", 0),
+        );
+        for (i, method) in tr.items.iter().enumerate() {
+            let kind = match method.kind {
+                FnKind::Fn => "fn_item",
+                FnKind::Action => "action_item",
+            };
+            let mid = self.push_node(
+                kind,
+                method.span,
+                1,
+                Some(ParentEdge::new(id, "item", i + 1)),
+            );
+            self.push_leaf(
+                "ident",
+                method.name.span,
+                &method.name.text,
+                ParentEdge::new(mid, "name", 0),
+            );
+        }
+    }
+
+    fn emit_impl(&mut self, imp: &spock_syntax::ast::ImplItem, edge: ParentEdge<'_>) {
+        let has_trait = imp.trait_path.is_some();
+        let id = self.push_node(
+            "impl_item",
+            imp.span,
+            imp.items.len() + 1 + usize::from(has_trait),
+            Some(edge),
+        );
+        let mut child = 0;
+        if let Some(trait_path) = &imp.trait_path {
+            self.push_leaf(
+                "path",
+                trait_path.span,
+                &trait_path.text(),
+                ParentEdge::new(id, "trait", child),
+            );
+            child += 1;
+        }
+        self.push_leaf(
+            "ident",
+            imp.ty.span,
+            &imp.ty.text,
+            ParentEdge::new(id, "ty", child),
+        );
+        child += 1;
+        for func in &imp.items {
+            self.emit_fn(func, ParentEdge::new(id, "item", child));
+            child += 1;
         }
     }
 
@@ -323,6 +372,10 @@ impl Emitter<'_> {
                 let id = self.push_node("model_atoms", *span, 1, Some(edge));
                 self.push_leaf("ident", ty.span, &ty.text, ParentEdge::new(id, "ty", 0));
             }
+            ModelEntry::Type { ty, span, .. } => {
+                let id = self.push_node("model_type", *span, 1, Some(edge));
+                self.push_leaf("path", ty.span, &ty.text(), ParentEdge::new(id, "ty", 0));
+            }
             ModelEntry::Spec { spec, span } => {
                 let id = self.push_node("model_spec", *span, 1, Some(edge));
                 self.push_leaf(
@@ -371,8 +424,20 @@ impl Emitter<'_> {
             ExprKind::BitVec(_) => {
                 self.push_node("bitvec", expr.span, 0, Some(edge));
             }
+            ExprKind::Float(_) => {
+                self.push_node("float", expr.span, 0, Some(edge));
+            }
+            ExprKind::Char(_) => {
+                self.push_node("char", expr.span, 0, Some(edge));
+            }
+            ExprKind::Str(_) => {
+                self.push_node("string", expr.span, 0, Some(edge));
+            }
             ExprKind::Path(_) => {
                 self.push_node("path", expr.span, 0, Some(edge));
+            }
+            ExprKind::GenericPath { .. } => {
+                self.push_node("generic_path", expr.span, 0, Some(edge));
             }
             ExprKind::Hole => {
                 self.push_node("hole", expr.span, 0, Some(edge));
@@ -400,6 +465,30 @@ impl Emitter<'_> {
         }
     }
 
+    fn emit_match(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[spock_syntax::ast::Arm],
+        span: Span,
+        edge: ParentEdge<'_>,
+    ) {
+        let children = 1 + arms
+            .iter()
+            .map(|arm| 1 + usize::from(arm.guard.is_some()))
+            .sum::<usize>();
+        let id = self.push_node("match_expr", span, children, Some(edge));
+        self.emit_expr(scrutinee, ParentEdge::new(id, "scrutinee", 0));
+        let mut child = 1;
+        for arm in arms {
+            if let Some(guard) = &arm.guard {
+                self.emit_expr(guard, ParentEdge::new(id, "guard", child));
+                child += 1;
+            }
+            self.emit_expr(&arm.body, ParentEdge::new(id, "arm", child));
+            child += 1;
+        }
+    }
+
     fn emit_compound_expr(&mut self, expr: &Expr, edge: ParentEdge<'_>) {
         match &expr.kind {
             ExprKind::If {
@@ -416,11 +505,7 @@ impl Emitter<'_> {
                 }
             }
             ExprKind::Match { scrutinee, arms } => {
-                let id = self.push_node("match_expr", expr.span, arms.len() + 1, Some(edge));
-                self.emit_expr(scrutinee, ParentEdge::new(id, "scrutinee", 0));
-                for (i, arm) in arms.iter().enumerate() {
-                    self.emit_expr(&arm.body, ParentEdge::new(id, "arm", i + 1));
-                }
+                self.emit_match(scrutinee, arms, expr.span, edge);
             }
             ExprKind::Quant { quant, body, .. } => {
                 let kind = match quant {
@@ -489,6 +574,10 @@ impl Emitter<'_> {
             ExprKind::Closure { body, .. } => {
                 let id = self.push_node("closure_expr", expr.span, 1, Some(edge));
                 self.emit_expr(body, ParentEdge::new(id, "body", 0));
+            }
+            ExprKind::Try(inner) => {
+                let id = self.push_node("try_expr", expr.span, 1, Some(edge));
+                self.emit_expr(inner, ParentEdge::new(id, "expr", 0));
             }
             _ => {
                 self.push_node("expr", expr.span, 0, Some(edge));

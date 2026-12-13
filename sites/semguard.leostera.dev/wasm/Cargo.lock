@@ -1992,9 +1992,9 @@ dependencies = [
 
 [[package]]
 name = "spock_syntax"
-version = "0.15.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a34f917546691547d7531ca859d72f2a4073db50a7cce1323216ede60d9bb143"
+checksum = "9dc68d11c5b12c92e8278b47ca8ae1c83b0ebc29c9bab3df77deaa327295ff70"
 dependencies = [
  "annotate-snippets",
  "logos",
