@@ -125,6 +125,22 @@ three: it checks each project out at its revision under
 `~/.cache/semguard-rfd16`, runs semguard and each incumbent as the project
 would, times both by wall clock and CPU time, and compares them.
 
+## Mega-scale memory & latency budgets
+
+`scale.ts` runs `semguard check --format json` with shipped language packs against
+very large pinned open-source repositories (`linux` v6.14 ~60k C/H files, `vscode`
+1.99.0 ~5.7k TypeScript files, `rust-analyzer` ~1k Rust files, `cpython` v3.13.3 ~3k
+Python + C files) across `cold`, `cached`, `edit`, `server-cached`, and `server-edit`.
+Each target defines explicit peak RSS and latency ceilings so regressions or OOMs fail
+loudly with `--enforce`:
+
+```sh
+cargo gc build --release -p semguard
+node bench/scale.ts --list
+node bench/scale.ts --target rust-analyzer --target cpython --target vscode --enforce
+node bench/scale.ts --target linux --enforce
+```
+
 ## Caveats
 
 These are local numbers from one laptop: they say what one person's check
