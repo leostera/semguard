@@ -3,22 +3,20 @@
 % It changes nothing, so it's a slip for another name (`this.x = x`). lintbook's
 % self-assignment; staticcheck SA4018, ESLint no-self-assign, clang -Wself-assign
 % (RFD0025). Compound assignments (`x += x`) are left alone: they change the value.
-% The two sides of a binary node, as its grammar names them: what's written there, not the
-% parentheses a grammar may name a side too (C++'s `requires (A) && (B)`).
-sides(B, X, Y) :- objc:parent(X, B, "left", _), objc:parent(Y, B, "right", _), written(X), written(Y).
-sides(B, X, Y) :- objc:parent(X, B, "lhs", _), objc:parent(Y, B, "rhs", _), written(X), written(Y).
-written(X) :- objc:node(X, K, _, _, _), matchesRegex(K, "[a-zA-Z]").
-compound(A) :- objc:parent(O, A, "operator", _), objc:text(O, Op), Op != "=".
-assignment(A) :-
+% The two sides of a binary node with identical shapes, as its grammar names them:
+% checking shapes first filters >99% of binary nodes before running any regexes.
+pair_same(B, X, Y) :- objc:parent(X, B, "left", _), objc:parent(Y, B, "right", _), objc:shape(X, Shape), objc:shape(Y, Shape).
+pair_same(B, X, Y) :- objc:parent(X, B, "lhs", _), objc:parent(Y, B, "rhs", _), objc:shape(X, Shape), objc:shape(Y, Shape).
+written(X) :- pair_same(_, X, _), objc:node(X, K, _, _, _), matchesRegex(K, "[a-zA-Z]").
+written(Y) :- pair_same(_, _, Y), objc:node(Y, K, _, _, _), matchesRegex(K, "[a-zA-Z]").
+sides(B, X, Y) :- pair_same(B, X, Y), written(X), written(Y).
+compound(A) :- sides(A, _, _), objc:parent(O, A, "operator", _), objc:text(O, Op), Op != "=".
+same_assign(A) :-
+  sides(A, _, _),
   objc:node(A, Kind, _, _, _),
   matchesRegex(Kind, "assign"),
   !matchesRegex(Kind, "augmented|operator_assignment|compound"),
   !compound(A).
-same_assign(A) :-
-  assignment(A),
-  sides(A, X, Y),
-  objc:shape(X, Shape),
-  objc:shape(Y, Shape).
 % Code in a macro's arguments (`JSG_TS_OVERRIDE(type T = T)`), which needn't be read as written,
 % and in a template's arguments, where an assignment isn't C++ (TypeScript's `<T = T>`, in
 % such a macro, reads so).

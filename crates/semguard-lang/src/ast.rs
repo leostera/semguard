@@ -18,12 +18,13 @@
 //! - `L:decl_node(S, Id)` — maps each declaration symbol `S` (and the file symbol `File`
 //!   at root node `1`) to its CST node `Id`
 
+use std::hash::BuildHasher as _;
 use std::sync::Arc;
 
 use datafox::{FactId, FactStore, InMemoryStorage, NumberedFacts, NumberedFactsBuilder, Value};
-use rustc_hash::FxHashMap;
 #[cfg(feature = "tree-sitter")]
 use rustc_hash::FxHasher;
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 #[cfg(feature = "tree-sitter")]
 use tree_sitter::{Language, Tree};
 
@@ -31,6 +32,46 @@ use crate::facts::is_callable;
 use crate::frontend::Frontend;
 use crate::ids::{self, base_name};
 use crate::summary::{Decl, FileSummary, NameUse};
+
+/// Stable 64-bit hash of an emitted fact string, used for sound O(1) rule pre-filtering.
+#[must_use]
+pub fn str_hash(text: &str) -> u64 {
+    FxBuildHasher.hash_one(text)
+}
+
+struct TrackedBuilder<'a> {
+    builder: &'a mut NumberedFactsBuilder,
+    hashes: Option<&'a mut FxHashSet<u64>>,
+}
+
+impl<'a> TrackedBuilder<'a> {
+    fn new(builder: &'a mut NumberedFactsBuilder, hashes: Option<&'a mut FxHashSet<u64>>) -> Self {
+        Self { builder, hashes }
+    }
+
+    fn str(&mut self, text: &str) -> FactId {
+        if let Some(hashes) = self.hashes.as_deref_mut() {
+            hashes.insert(str_hash(text));
+        }
+        self.builder.str(text)
+    }
+
+    fn u32(&mut self, value: u32) -> FactId {
+        self.builder.u32(value)
+    }
+
+    fn int(&mut self, value: i64) -> FactId {
+        self.builder.int(value)
+    }
+
+    fn push(&mut self, predicate: &str, row: &[FactId]) {
+        self.builder.push(predicate, row);
+    }
+
+    fn extend_rows(&mut self, predicate: &str, arity: usize, rows: &[FactId]) {
+        self.builder.extend_rows(predicate, arity, rows);
+    }
+}
 
 /// What [`numbered`] emits, as a number: bump it whenever that changes, so the findings
 /// kept of a file's facts before are found again (folded into [`crate::extractor_key`]).
@@ -212,6 +253,15 @@ pub fn emit_header<F: Frontend>(
     path: &str,
     summary: &FileSummary,
 ) -> FileHeader {
+    let mut tracked = TrackedBuilder::new(builder, None);
+    emit_header_in::<F>(&mut tracked, path, summary)
+}
+
+fn emit_header_in<F: Frontend>(
+    builder: &mut TrackedBuilder<'_>,
+    path: &str,
+    summary: &FileSummary,
+) -> FileHeader {
     let rels = RelNames::for_frontend::<F>();
     let file_arc: Arc<str> = path.into();
     let file_num = builder.str(path);
@@ -265,7 +315,8 @@ pub fn numbered_with<F: Frontend>(
     whole: &[&str],
 ) -> (NumberedFacts, Vec<(Arc<str>, u32)>) {
     let mut builder = NumberedFactsBuilder::new();
-    let header = emit_header::<F>(&mut builder, path, summary);
+    let mut tracked = TrackedBuilder::new(&mut builder, None);
+    let header = emit_header_in::<F>(&mut tracked, path, summary);
     let cst = CstInput {
         rels: &header.rels,
         file_num: header.file_num,
@@ -276,8 +327,43 @@ pub fn numbered_with<F: Frontend>(
         language,
         whole,
     };
-    emit_cst(&mut builder, &cst);
+    emit_cst(&mut tracked, &cst);
     (builder.finish(), header.definitions)
+}
+
+/// Full-AST numbered facts paired with `(symbol_id, line)` definitions and the 64-bit
+/// [`str_hash`] set of every emitted string.
+pub type NumberedWithStrings = (NumberedFacts, Vec<(Arc<str>, u32)>, FxHashSet<u64>);
+
+/// Like [`numbered_with`], also returning the 64-bit [`str_hash`] set of every string
+/// emitted into the numbered facts so rules whose required constants are absent can be
+/// skipped without invoking Datalog.
+#[cfg(feature = "tree-sitter")]
+#[must_use]
+pub fn numbered_with_strings<F: Frontend>(
+    path: &str,
+    summary: &FileSummary,
+    tree: &Tree,
+    text: &str,
+    language: &Language,
+    whole: &[&str],
+) -> NumberedWithStrings {
+    let mut builder = NumberedFactsBuilder::new();
+    let mut hashes = FxHashSet::default();
+    let mut tracked = TrackedBuilder::new(&mut builder, Some(&mut hashes));
+    let header = emit_header_in::<F>(&mut tracked, path, summary);
+    let cst = CstInput {
+        rels: &header.rels,
+        file_num: header.file_num,
+        decl_nums: &header.decl_nums,
+        summary,
+        tree,
+        text,
+        language,
+        whole,
+    };
+    emit_cst(&mut tracked, &cst);
+    (builder.finish(), header.definitions, hashes)
 }
 
 #[derive(Default)]
@@ -294,7 +380,7 @@ fn scope_num(decl: Option<u32>, file_num: FactId, decl_nums: &[FactId]) -> FactI
 }
 
 fn emit_declarations<F: Frontend>(
-    builder: &mut NumberedFactsBuilder,
+    builder: &mut TrackedBuilder<'_>,
     rels: &RelNames,
     path: &str,
     file_num: FactId,
@@ -349,7 +435,7 @@ fn emit_declarations<F: Frontend>(
 }
 
 fn emit_decl_details(
-    builder: &mut NumberedFactsBuilder,
+    builder: &mut TrackedBuilder<'_>,
     id: FactId,
     decl: &Decl,
     out: &mut DeclBuffers,
@@ -380,7 +466,7 @@ fn emit_decl_details(
 }
 
 fn emit_summary_facts(
-    builder: &mut NumberedFactsBuilder,
+    builder: &mut TrackedBuilder<'_>,
     rels: &RelNames,
     file_num: FactId,
     decl_nums: &[FactId],
@@ -427,7 +513,7 @@ fn emit_summary_facts(
 }
 
 fn emit_comments(
-    builder: &mut NumberedFactsBuilder,
+    builder: &mut TrackedBuilder<'_>,
     rels: &RelNames,
     path: &str,
     file_num: FactId,
@@ -486,25 +572,62 @@ fn emit_comments(
 }
 
 #[cfg(feature = "tree-sitter")]
-struct CstTables {
-    kind_nums: Vec<FactId>,
+struct CstTables<'a> {
+    language: &'a Language,
+    empty: FactId,
+    kind_nums: Vec<Option<FactId>>,
     is_keyword: Vec<bool>,
     /// Kinds whose whole text is kept, children and all.
     is_whole: Vec<bool>,
-    field_nums: Vec<FactId>,
+    field_nums: Vec<Option<FactId>>,
 }
 
 #[cfg(feature = "tree-sitter")]
-impl CstTables {
+impl CstTables<'_> {
     /// `node`'s kind, as `L:node` names it: what the parser couldn't read is an `ERROR`.
-    fn kind_of(&self, builder: &mut NumberedFactsBuilder, node: &tree_sitter::Node<'_>) -> FactId {
+    /// Interned lazily so the file's dictionary only holds node kinds that actually appear.
+    fn kind_of(
+        &mut self,
+        builder: &mut TrackedBuilder<'_>,
+        node: &tree_sitter::Node<'_>,
+    ) -> FactId {
         if node.is_error() {
             return builder.str("ERROR");
         }
-        self.kind_nums
-            .get(usize::from(node.kind_id()))
-            .copied()
-            .unwrap_or(self.field_nums[0])
+        let id = usize::from(node.kind_id());
+        if let Some(slot) = self.kind_nums.get_mut(id) {
+            if let Some(num) = *slot {
+                return num;
+            }
+            let num = self
+                .language
+                .node_kind_for_id(node.kind_id())
+                .map_or(self.empty, |kind| builder.str(kind));
+            *slot = Some(num);
+            num
+        } else {
+            self.empty
+        }
+    }
+
+    /// Interns `field_id` lazily so the file's dictionary only holds field names that appear.
+    fn field_of(&mut self, builder: &mut TrackedBuilder<'_>, field_id: usize) -> FactId {
+        if field_id == 0 {
+            return self.empty;
+        }
+        if let Some(slot) = self.field_nums.get_mut(field_id) {
+            if let Some(num) = *slot {
+                return num;
+            }
+            let num = u16::try_from(field_id)
+                .ok()
+                .and_then(|raw| self.language.field_name_for_id(raw))
+                .map_or(self.empty, |name| builder.str(name));
+            *slot = Some(num);
+            num
+        } else {
+            self.empty
+        }
     }
 
     /// Whether `node`'s text is kept: a leaf's, an `ERROR`'s (what the parser couldn't
@@ -521,21 +644,20 @@ impl CstTables {
 }
 
 #[cfg(feature = "tree-sitter")]
-fn build_tables(
-    builder: &mut NumberedFactsBuilder,
-    language: &Language,
+fn build_tables<'a>(
+    builder: &mut TrackedBuilder<'_>,
+    language: &'a Language,
     whole: &[&str],
-) -> CstTables {
+) -> CstTables<'a> {
     let empty = builder.str("");
     let kind_count = language.node_kind_count();
-    let mut kind_nums = vec![empty; kind_count];
+    let kind_nums = vec![None; kind_count];
     let mut is_keyword = vec![false; kind_count];
     let mut is_whole = vec![false; kind_count];
     for id in 0..kind_count {
         if let Ok(raw) = u16::try_from(id)
             && let Some(kind) = language.node_kind_for_id(raw)
         {
-            kind_nums[id] = builder.str(kind);
             is_whole[id] = language.node_kind_is_named(raw) && whole.contains(&kind);
             is_keyword[id] = !language.node_kind_is_named(raw)
                 && !kind.is_empty()
@@ -546,16 +668,11 @@ fn build_tables(
         }
     }
     let field_count = language.field_count();
-    let mut field_nums = Vec::with_capacity(field_count + 1);
-    field_nums.push(empty);
-    for id in 1..=field_count {
-        let name = u16::try_from(id)
-            .ok()
-            .and_then(|raw| language.field_name_for_id(raw))
-            .unwrap_or("");
-        field_nums.push(builder.str(name));
-    }
+    let mut field_nums = vec![None; field_count + 1];
+    field_nums[0] = Some(empty);
     CstTables {
+        language,
+        empty,
         kind_nums,
         is_keyword,
         is_whole,
@@ -576,8 +693,8 @@ struct CstInput<'a> {
 }
 
 #[cfg(feature = "tree-sitter")]
-fn emit_cst(builder: &mut NumberedFactsBuilder, input: &CstInput<'_>) {
-    let tables = build_tables(builder, input.language, input.whole);
+fn emit_cst(builder: &mut TrackedBuilder<'_>, input: &CstInput<'_>) {
+    let mut tables = build_tables(builder, input.language, input.whole);
     let mut decl_by_span: FxHashMap<(u32, u32), Vec<FactId>> = FxHashMap::default();
     for (decl, &sym_num) in input.summary.decls.iter().zip(input.decl_nums) {
         if decl.bytes != (0, 0) {
@@ -622,11 +739,7 @@ fn emit_cst(builder: &mut NumberedFactsBuilder, input: &CstInput<'_>) {
                 parent.shape = fold_gap(parent.shape, input.text, parent.read, node.start_byte());
                 let child_ix = builder.u32(parent.children);
                 parent.children += 1;
-                let field_num = tables
-                    .field_nums
-                    .get(field_id)
-                    .copied()
-                    .unwrap_or(tables.field_nums[0]);
+                let field_num = tables.field_of(builder, field_id);
                 parents_buf.extend_from_slice(&[id, parent.id, field_num, child_ix]);
             } else {
                 decl_nodes_buf.extend_from_slice(&[input.file_num, id]);
@@ -709,7 +822,7 @@ fn written_children(node: &tree_sitter::Node<'_>) -> u32 {
 /// several lines, isn't kept.
 #[cfg(feature = "tree-sitter")]
 fn emit_leaf_text(
-    builder: &mut NumberedFactsBuilder,
+    builder: &mut TrackedBuilder<'_>,
     id: FactId,
     first: usize,
     text: &str,
@@ -778,7 +891,7 @@ fn fold_gap(shape: u64, text: &str, from: usize, to: usize) -> u64 {
 /// folds it into its parent's.
 #[cfg(feature = "tree-sitter")]
 fn finish_frame(
-    builder: &mut NumberedFactsBuilder,
+    builder: &mut TrackedBuilder<'_>,
     stack: &mut Vec<Frame>,
     shapes: &mut Vec<FactId>,
     text: &str,

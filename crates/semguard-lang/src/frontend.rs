@@ -13,6 +13,14 @@ use crate::unit::Place;
 /// Numbered per-file facts plus `(symbol_id, line)` definitions for site lookup.
 pub type NumberedFile = (NumberedFacts, Vec<(Arc<str>, u32)>);
 
+/// Full-AST numbered facts paired with `(symbol_id, line)` definitions and optional
+/// 64-bit hashes of every emitted string (for sound rule pre-filtering).
+pub type NumberedFileWithStrings = (
+    NumberedFacts,
+    Vec<(Arc<str>, u32)>,
+    Option<rustc_hash::FxHashSet<u64>>,
+);
+
 /// A file's summary, and what its frontend keeps of the file to summarize it again.
 #[derive(Debug)]
 pub struct Summarized<P> {
@@ -88,6 +96,17 @@ pub trait Frontend: Send + Sync + 'static {
     ) -> Option<NumberedFile> {
         let _ = (path, summary, parsed);
         None
+    }
+
+    /// Like [`Self::numbered_facts`], also returning the 64-bit hashes of every emitted
+    /// string when available so per-file rules whose required constants are absent can be
+    /// skipped before invoking Datalog.
+    fn numbered_facts_with_strings(
+        path: &str,
+        summary: &FileSummary,
+        parsed: &Self::Parsed,
+    ) -> Option<NumberedFileWithStrings> {
+        Self::numbered_facts(path, summary, parsed).map(|(facts, defs)| (facts, defs, None))
     }
 
     /// Whether the file named `name` says where a unit is (a `.csproj`, an

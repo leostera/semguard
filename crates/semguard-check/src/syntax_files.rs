@@ -10,7 +10,9 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use semguard_cache::{Digest, FileCache, Inputs, Inspected};
 use semguard_graph::FactSet;
-use semguard_lang::{FileStats, Frontend, NumberedFile, Summarized as LangSummarized};
+use semguard_lang::{
+    FileStats, Frontend, NumberedFile, NumberedFileWithStrings, Summarized as LangSummarized,
+};
 use semguard_lang_rust::FileSource;
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +35,14 @@ pub trait Summarized: Sync {
     fn numbered(&self, _root: &Path, _inputs: &Inputs) -> Option<NumberedFile> {
         None
     }
+    fn numbered_with_strings(
+        &self,
+        root: &Path,
+        inputs: &Inputs,
+    ) -> Option<NumberedFileWithStrings> {
+        self.numbered(root, inputs)
+            .map(|(facts, defs)| (facts, defs, None))
+    }
 }
 
 impl<S: Summarized> Summarized for &S {
@@ -50,6 +60,14 @@ impl<S: Summarized> Summarized for &S {
 
     fn numbered(&self, root: &Path, inputs: &Inputs) -> Option<NumberedFile> {
         (*self).numbered(root, inputs)
+    }
+
+    fn numbered_with_strings(
+        &self,
+        root: &Path,
+        inputs: &Inputs,
+    ) -> Option<NumberedFileWithStrings> {
+        (*self).numbered_with_strings(root, inputs)
     }
 }
 
@@ -86,6 +104,14 @@ impl<F: semguard_lang::Frontend> Summarized for semguard_lang::Source<F> {
 
     fn numbered(&self, root: &Path, inputs: &Inputs) -> Option<NumberedFile> {
         semguard_lang::Source::numbered_facts(self, root, inputs)
+    }
+
+    fn numbered_with_strings(
+        &self,
+        root: &Path,
+        inputs: &Inputs,
+    ) -> Option<NumberedFileWithStrings> {
+        semguard_lang::Source::numbered_facts_with_strings(self, root, inputs)
     }
 }
 
@@ -212,6 +238,7 @@ impl<'a> StreamChecker<'a> {
         let checks = self.checks;
         let root = self.root;
         let inputs = self.inputs;
+        let parallel_rules = sources.len() == 1;
         let found: Vec<(Vec<Vec<Answer>>, Option<KeptFile>)> = sources
             .par_iter()
             .map(|source| {
@@ -220,11 +247,17 @@ impl<'a> StreamChecker<'a> {
                 let (answers, newly_kept) = if let Some(answers) = reused {
                     (answers, None)
                 } else {
-                    let answers = match source.numbered(root, inputs) {
-                        Some((numbered, definitions)) => {
-                            checks.check_numbered(numbered, source.name(), definitions)?
-                        }
-                        None => checks.check(&source.facts())?,
+                    let answers = match source.numbered_with_strings(root, inputs) {
+                        Some((numbered, definitions, hashes)) => checks
+                            .check_numbered_with_strings(
+                                numbered,
+                                source.name(),
+                                definitions,
+                                hashes.as_ref(),
+                                parallel_rules,
+                            )?,
+                        None if parallel_rules => checks.check(&source.facts())?,
+                        None => checks.check_serial(&source.facts())?,
                     };
                     let encoded = encode_kept(source.digest(), &answers);
                     (answers, Some(encoded))
@@ -309,10 +342,19 @@ pub fn check_walked_files_only<F: Frontend>(
         if batch.is_empty() {
             break;
         }
+        let single_file = batch.len() == 1;
         let chunk: Vec<Option<CheckedWalked>> = batch
             .into_par_iter()
             .map(|file| {
-                check_one_walked_file::<F>(file, checks, &kept, key_map.as_deref(), cache, inputs)
+                check_one_walked_file::<F>(
+                    file,
+                    checks,
+                    &kept,
+                    key_map.as_deref(),
+                    cache,
+                    inputs,
+                    single_file,
+                )
             })
             .collect::<Result<_, EvalError>>()?;
         for item in chunk.into_iter().flatten() {
@@ -381,6 +423,7 @@ fn check_one_walked_file<F: Frontend>(
     key_map: Option<&[u16]>,
     cache: &FileCache,
     inputs: &Inputs,
+    single_file: bool,
 ) -> Result<Option<CheckedWalked>, EvalError> {
     let Ok(inspected) = cache.inspect(&file.name, &file.path, inputs) else {
         return Ok(None);
@@ -405,21 +448,34 @@ fn check_one_walked_file<F: Frontend>(
             Err(_) => return Ok(None),
         },
     };
-    let _giant = (bytes.len() >= GIANT_FILE_BYTES).then(|| {
+    let is_giant = bytes.len() >= GIANT_FILE_BYTES;
+    let _giant = is_giant.then(|| {
         GIANT_FILE_GATE
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     });
+    let parallel_rules = single_file || is_giant;
     let text = String::from_utf8_lossy(&bytes);
     let LangSummarized { summary, parsed } = F::summarize_with_parsed(&text);
     let answers = if F::USES_AST
         && let Some(parsed) = &parsed
-        && let Some((numbered, definitions)) = F::numbered_facts(&file.name, &summary, parsed)
+        && let Some((numbered, definitions, hashes)) =
+            F::numbered_facts_with_strings(&file.name, &summary, parsed)
     {
-        checks.check_numbered(numbered, &file.name, definitions)?
+        checks.check_numbered_with_strings(
+            numbered,
+            &file.name,
+            definitions,
+            hashes.as_ref(),
+            parallel_rules,
+        )?
     } else {
         let facts = semguard_lang::facts::facts::<F>(&file.name, &summary);
-        checks.check(&facts)?
+        if parallel_rules {
+            checks.check(&facts)?
+        } else {
+            checks.check_serial(&facts)?
+        }
     };
     checks.report_file(&answers);
     let entry = encode_kept(digest, &answers);

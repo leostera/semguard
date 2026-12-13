@@ -4,17 +4,18 @@
 %
 % Source: clang -Wsizeof-pointer-memaccess; SEI CERT ARR01-C
 
-c_ptr_param(Fn, Var) :-
-  c:parent(Decl, Fn, "declarator", _),
-  c:parent(Params, Decl, "parameters", _),
-  c:parent(Param, Params, _, _),
-  c:node(Param, "parameter_declaration", _, _, _),
-  c:parent(Ptr, Param, "declarator", _),
-  c:node(Ptr, "pointer_declarator", _, _, _),
-  c:parent(Id, Ptr, "declarator", _),
-  c:text(Id, Var).
+c_mem_fn("memset").
+c_mem_fn("memcpy").
+c_mem_fn("memmove").
+
+c_mem_arg2(Call, Line, SizeArg) :-
+  c_call_name(Call, Name, Line),
+  c_mem_fn(Name),
+  c:parent(Args, Call, "arguments", _),
+  c:parent(SizeArg, Args, _, 2).
 
 c_sizeof_ident(Sizeof, Var) :-
+  c_mem_arg2(_, _, Sizeof),
   c:node(Sizeof, "sizeof_expression", _, _, _),
   c:parent(P, Sizeof, "value", _),
   c:node(P, "parenthesized_expression", _, _, _),
@@ -22,16 +23,14 @@ c_sizeof_ident(Sizeof, Var) :-
   c:node(Id, "identifier", _, _, _),
   c:text(Id, Var).
 c_sizeof_ident(Sizeof, Var) :-
+  c_mem_arg2(_, _, Sizeof),
   c:node(Sizeof, "sizeof_expression", _, _, _),
   c:parent(Id, Sizeof, "value", _),
   c:node(Id, "identifier", _, _, _),
   c:text(Id, Var).
 
 c_mem_cand(Call, Line, Var) :-
-  c_call_name(Call, Name, Line),
-  matchesRegex(Name, "^(memset|memcpy|memmove)$"),
-  c:parent(Args, Call, "arguments", _),
-  c:parent(SizeArg, Args, _, 2),
+  c_mem_arg2(Call, Line, SizeArg),
   c_sizeof_ident(SizeArg, Var).
 
 c_mem_up(Call, P) :-
@@ -42,12 +41,26 @@ c_mem_up(Call, P) :-
   !c:node(M, "function_definition", _, _, _),
   c:parent(M, P, _, _).
 
+c_mem_fn_def(Call, Fn, Line, Var) :-
+  c_mem_cand(Call, Line, Var),
+  c_mem_up(Call, Fn),
+  c:node(Fn, "function_definition", _, _, _).
+
+c_ptr_param(Fn, Var) :-
+  c_mem_fn_def(_, Fn, _, Var),
+  c:parent(Decl, Fn, "declarator", _),
+  c:parent(Params, Decl, "parameters", _),
+  c:parent(Param, Params, _, _),
+  c:node(Param, "parameter_declaration", _, _, _),
+  c:parent(Ptr, Param, "declarator", _),
+  c:node(Ptr, "pointer_declarator", _, _, _),
+  c:parent(Id, Ptr, "declarator", _),
+  c:text(Id, Var).
+
 bad_mem_size(File, Line, Var) :-
   c:file(File),
   !c_test_file(File),
-  c_mem_cand(Call, Line, Var),
-  c_mem_up(Call, Fn),
-  c:node(Fn, "function_definition", _, _, _),
+  c_mem_fn_def(_, Fn, Line, Var),
   c_ptr_param(Fn, Var).
 
 bad_mem_size(File, Line, Var)

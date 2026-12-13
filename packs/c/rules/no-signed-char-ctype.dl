@@ -5,30 +5,17 @@
 %
 % Source: SEI CERT STR37-C; clang-tidy bugprone-signed-char-misuse
 
-c_ctype_fn(Call, Name, Line) :-
-  c_call_name(Call, Name, Line),
-  matchesRegex(Name, "^(isalnum|isalpha|isblank|iscntrl|isdigit|isgraph|islower|isprint|ispunct|isspace|isupper|isxdigit|tolower|toupper)$").
-
-c_arg_cast(Arg) :-
-  c:node(Arg, "cast_expression", _, _, _).
-
-c_char_param(Fn, Var) :-
-  c:parent(Decl, Fn, "declarator", _),
-  c:parent(Params, Decl, "parameters", _),
-  c:parent(Param, Params, _, _),
-  c:node(Param, "parameter_declaration", _, _, _),
-  c:parent(Ty, Param, "type", _),
-  c:text(Ty, "char"),
-  !c:parent(_, Param, "type", 1),
-  c:parent(Id, Param, "declarator", _),
-  c:node(Id, "identifier", _, _, _),
-  c:text(Id, Var).
+c_ctype_name("isalnum"). c_ctype_name("isalpha"). c_ctype_name("isblank").
+c_ctype_name("iscntrl"). c_ctype_name("isdigit"). c_ctype_name("isgraph").
+c_ctype_name("islower"). c_ctype_name("isprint"). c_ctype_name("ispunct").
+c_ctype_name("isspace"). c_ctype_name("isupper"). c_ctype_name("isxdigit").
+c_ctype_name("tolower"). c_ctype_name("toupper").
 
 c_ctype_cand(Call, Name, Line, Var) :-
-  c_ctype_fn(Call, Name, Line),
+  c_call_name(Call, Name, Line),
+  c_ctype_name(Name),
   c:parent(Args, Call, "arguments", _),
   c:parent(Arg, Args, _, 0),
-  !c_arg_cast(Arg),
   c:node(Arg, "identifier", _, _, _),
   c:text(Arg, Var).
 
@@ -40,12 +27,28 @@ c_ctype_up(Call, P) :-
   !c:node(M, "function_definition", _, _, _),
   c:parent(M, P, _, _).
 
+c_ctype_fn_def(Fn, Name, Line, Var) :-
+  c_ctype_cand(Call, Name, Line, Var),
+  c_ctype_up(Call, Fn),
+  c:node(Fn, "function_definition", _, _, _).
+
+c_char_param(Fn, Var) :-
+  c_ctype_fn_def(Fn, _, _, Var),
+  c:parent(Decl, Fn, "declarator", _),
+  c:parent(Params, Decl, "parameters", _),
+  c:parent(Param, Params, _, _),
+  c:node(Param, "parameter_declaration", _, _, _),
+  c:parent(Ty, Param, "type", _),
+  c:text(Ty, "char"),
+  !c:parent(_, Param, "type", 1),
+  c:parent(Id, Param, "declarator", _),
+  c:node(Id, "identifier", _, _, _),
+  c:text(Id, Var).
+
 bad_ctype(File, Line, Name) :-
   c:file(File),
   !c_test_file(File),
-  c_ctype_cand(Call, Name, Line, Var),
-  c_ctype_up(Call, Fn),
-  c:node(Fn, "function_definition", _, _, _),
+  c_ctype_fn_def(Fn, Name, Line, Var),
   c_char_param(Fn, Var).
 
 bad_ctype(File, Line, Name)

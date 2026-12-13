@@ -121,8 +121,11 @@ pub struct Violation {
 /// where each symbol is defined.
 pub struct Store {
     storage: StoreStorage,
-    /// The library's relations the rules read.
+    /// The library's relations the rules read. For numbered stores, merged into `storage`
+    /// once after [`Self::evaluate_library`] so rules don't rebuild a `Layered` wrapper per
+    /// rule.
     derived: Derived,
+    has_derived: bool,
     definitions: FxHashMap<Arc<str>, Site>,
     /// datafox's builtins, and the plans it may reuse.
     environment: DatafoxEnvironment,
@@ -153,6 +156,7 @@ impl Store {
         Self {
             storage,
             derived: Derived::default(),
+            has_derived: false,
             definitions,
             environment: DatafoxEnvironment::new(),
         }
@@ -165,6 +169,7 @@ impl Store {
         Self {
             storage: StoreStorage::from_numbered(numbered),
             derived: Derived::default(),
+            has_derived: false,
             definitions,
             environment: DatafoxEnvironment::new(),
         }
@@ -204,7 +209,7 @@ impl Store {
         if wanted.is_empty() {
             return Ok(());
         }
-        self.derived = datafox::evaluate_in(
+        let derived = datafox::evaluate_in(
             &self.environment,
             &library.program,
             &self.storage,
@@ -214,7 +219,43 @@ impl Store {
             rule: "the library".to_owned(),
             source,
         })?;
+        // For pre-numbered stores, layer the derived library relations onto the base
+        // NumberedFacts once so subsequent rules read a single flat NumberedFacts without
+        // re-layering on every rule evaluation.
+        if matches!(self.storage, StoreStorage::Numbered(_)) {
+            let layered = Layered::new(&self.storage, &derived);
+            if let Some(merged) = layered.numbered().cloned() {
+                self.storage = StoreStorage::from_numbered(merged);
+                self.derived = Derived::default();
+                self.has_derived = false;
+                return Ok(());
+            }
+        }
+        self.derived = derived;
+        self.has_derived = true;
         Ok(())
+    }
+
+    /// Returns `true` if every `(predicate, arity)` pair has at least one row in this store.
+    /// Uses all-`None` patterns with [`FactStore::estimate`] so `NumberedFacts` is never
+    /// decoded.
+    pub(crate) fn has_all_predicates(&self, predicates: &[(String, usize)]) -> bool {
+        let mut pattern: Vec<Option<Value>> = Vec::new();
+        for (predicate, arity) in predicates {
+            pattern.clear();
+            pattern.resize(*arity, None);
+            let rows = if self.has_derived {
+                Layered::new(&self.storage, &self.derived)
+                    .estimate(predicate, &pattern)
+                    .rows
+            } else {
+                self.storage.estimate(predicate, &pattern).rows
+            };
+            if rows == 0 {
+                return false;
+            }
+        }
+        true
     }
 
     /// Every answer to `rule`'s queries, as variable bindings, each once.
@@ -231,8 +272,16 @@ impl Store {
             rule: rule.name.clone(),
             source,
         };
-        let below = Layered::new(&self.storage, &self.derived);
         let environment = &self.environment;
+        if !self.has_derived {
+            if rule.program.facts.is_empty() && rule.program.rules.is_empty() {
+                return answers(environment, &self.storage, rule).map_err(failed);
+            }
+            let own = datafox::evaluate_in(environment, &rule.program, &self.storage, None)
+                .map_err(failed)?;
+            return answers(environment, &Layered::new(&self.storage, &own), rule).map_err(failed);
+        }
+        let below = Layered::new(&self.storage, &self.derived);
         if rule.program.facts.is_empty() && rule.program.rules.is_empty() {
             return answers(environment, &below, rule).map_err(failed);
         }

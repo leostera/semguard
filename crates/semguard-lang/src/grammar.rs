@@ -203,6 +203,22 @@ impl<G: Grammar> Frontend for Sitter<G> {
         ))
     }
 
+    fn numbered_facts_with_strings(
+        path: &str,
+        summary: &FileSummary,
+        parsed: &Parsed,
+    ) -> Option<crate::frontend::NumberedFileWithStrings> {
+        let (facts, defs, hashes) = crate::ast::numbered_with_strings::<Self>(
+            path,
+            summary,
+            parsed.tree(),
+            parsed.text(),
+            &G::language(),
+            G::WHOLE_TEXT,
+        );
+        Some((facts, defs, Some(hashes)))
+    }
+
     fn unit(path: &str, markers: &[String], root_name: &str) -> Place {
         G::unit(path, markers, root_name)
     }

@@ -6,25 +6,31 @@
 % The two branches of an `if`, or of a `?:`, as the grammar names them, each written as
 % one node: Dart names each part of a `?:`'s branch `consequence` (`s.take(1)` is three),
 % and PHP each `elseif` and `else` of an `if` its `alternative`.
-fields(I, F, count(X)) :- php:parent(X, I, F, _), matchesRegex(F, "^(consequence|body|alternative)$").
+arm_field("consequence").
+arm_field("body").
+arm_field("alternative").
+fields(I, F, count(X)) :- arm_field(F), php:parent(X, I, F, _).
 whole(I, X, F) :- php:parent(X, I, F, _), fields(I, F, 1).
 whole(I, X, "alternative") :- php:parent(X, I, "alternative", _), php:node(X, K, _, _, _), matchesRegex(K, "^else").
 arms(I, X, Y) :- whole(I, X, "consequence"), whole(I, Y, "alternative").
 arms(I, X, Y) :- whole(I, X, "body"), whole(I, Y, "alternative").
 % Kotlin's and Swift's, unnamed: the two blocks either side of an `if`'s `else`.
+unnamed_arm_kind("block").
+unnamed_arm_kind("statements").
+unnamed_arm_kind("control_structure_body").
 arms(I, X, Y) :-
+  php:node(E, "else", _, _, _),
+  php:parent(E, I, _, B),
   php:node(I, IK, _, _, _),
   matchesRegex(IK, "^if"),
-  php:parent(E, I, _, B),
-  php:node(E, "else", _, _, _),
   php:parent(X, I, _, A),
-  php:parent(Y, I, _, C),
   A < B,
-  B < C,
   php:node(X, K, _, _, _),
-  php:node(Y, K, _, _, _),
-  matchesRegex(K, "^(block|statements|control_structure_body)$").
-hollow(X) :- php:node(X, K, _, _, 0), matchesRegex(K, "block|compound|body|then|else|statement|suite").
+  unnamed_arm_kind(K),
+  php:parent(Y, I, _, C),
+  B < C,
+  php:node(Y, K, _, _, _).
+hollow(X) :- arms(_, X, _), php:node(X, K, _, _, 0), matchesRegex(K, "block|compound|body|then|else|statement|suite").
 % The same code: the branches themselves, the one a wrapper holds (C's `else_clause`), or
 % the one statement each holds (Ruby's `then` and `else`).
 same(I) :- arms(I, X, Y), php:node(X, K, _, _, _), php:node(Y, K, _, _, _), php:shape(X, S), php:shape(Y, S), !hollow(X).
@@ -49,7 +55,7 @@ same(I) :-
   php:shape(X1, S),
   php:shape(Y1, S),
   !keyword(X1).
-keyword(N) :- php:node(N, K, _, _, 0), php:text(N, K).
+keyword(N) :- arms(_, X, _), php:parent(N, X, _, _), php:node(N, K, _, _, 0), php:text(N, K).
 % Code the parser couldn't read all of: an `ERROR`, and every node it's written in. Its
 % statements may be in the wrong place (a C macro it didn't expand), so they aren't read.
 broken(E) :- php:node(E, "ERROR", _, _, _).

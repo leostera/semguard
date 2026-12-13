@@ -115,11 +115,13 @@ const broken = `% Code the parser couldn't read all of: an \`ERROR\`, and every 
 broken(E) :- L:node(E, "ERROR", _, _, _).
 broken(A) :- broken(X), L:parent(X, A, _, _).`;
 
-const sides = `% The two sides of a binary node, as its grammar names them: what's written there, not the
-% parentheses a grammar may name a side too (C++'s \`requires (A) && (B)\`).
-sides(B, X, Y) :- L:parent(X, B, "left", _), L:parent(Y, B, "right", _), written(X), written(Y).
-sides(B, X, Y) :- L:parent(X, B, "lhs", _), L:parent(Y, B, "rhs", _), written(X), written(Y).
-written(X) :- L:node(X, K, _, _, _), matchesRegex(K, "[a-zA-Z]").`;
+const sides = `% The two sides of a binary node with identical shapes, as its grammar names them:
+% checking shapes first filters >99% of binary nodes before running any regexes.
+pair_same(B, X, Y) :- L:parent(X, B, "left", _), L:parent(Y, B, "right", _), L:shape(X, Shape), L:shape(Y, Shape).
+pair_same(B, X, Y) :- L:parent(X, B, "lhs", _), L:parent(Y, B, "rhs", _), L:shape(X, Shape), L:shape(Y, Shape).
+written(X) :- pair_same(_, X, _), L:node(X, K, _, _, _), matchesRegex(K, "[a-zA-Z]").
+written(Y) :- pair_same(_, _, Y), L:node(Y, K, _, _, _), matchesRegex(K, "[a-zA-Z]").
+sides(B, X, Y) :- pair_same(B, X, Y), written(X), written(Y).`;
 
 const inMacro = (seed: string) => `% Code in a macro's arguments (\`JSG_TS_OVERRIDE(type T = T)\`), which needn't be read as written,
 % and in a template's arguments, where an assignment isn't C++ (TypeScript's \`<T = T>\`, in
@@ -162,19 +164,17 @@ fixed("-lt"). fixed("-gt"). fixed("=").
 nan_check("=="). nan_check("!="). nan_check("==="). nan_check("!=="). nan_check("~=").
 nan_check("/="). nan_check("<>"). nan_check(".eq."). nan_check(".ne.").
 ${sides}
-operator(B, Op) :- L:parent(O, B, "operator", _), L:text(O, Op).
-operator(B, Op) :- L:parent(O, B, "op", _), L:text(O, Op).
-operator(B, Op) :- L:parent(_, B, "lhs", _), L:parent(O, B, "", 1), L:text(O, Op).
+operator(B, Op) :- sides(B, _, _), L:parent(O, B, "operator", _), L:text(O, Op).
+operator(B, Op) :- sides(B, _, _), L:parent(O, B, "op", _), L:text(O, Op).
+operator(B, Op) :- sides(B, _, _), L:parent(_, B, "lhs", _), L:parent(O, B, "", 1), L:text(O, Op).
 same(B, X, Op) :-
-  sides(B, X, Y),
-  L:shape(X, Shape),
-  L:shape(Y, Shape),
+  sides(B, X, _),
   operator(B, Op),
   fixed(Op),
   L:node(B, Kind, _, _, _),
   !matchesRegex(Kind, "assign|let|binding|declaration|definition|match_expr").
 ${inMacro("same(N, _, _)")}
-bare(X) :- L:node(X, Kind, _, _, 0), matchesRegex(Kind, "identifier|name|variable").
+bare(X) :- same(_, X, _), L:node(X, Kind, _, _, 0), matchesRegex(Kind, "identifier|name|variable").
 within_side(X, X) :- same(_, X, _).
 within_side(X, C) :- within_side(X, P), L:parent(C, P, _, _).
 % A call with its arguments, or of a function it names (Perl's \`shift || shift\`): Ruby's
@@ -211,17 +211,13 @@ found(File, Line)
 % self-assignment; staticcheck SA4018, ESLint no-self-assign, clang -Wself-assign
 % (RFD0025). Compound assignments (\`x += x\`) are left alone: they change the value.
 ${sides}
-compound(A) :- L:parent(O, A, "operator", _), L:text(O, Op), Op != "=".
-assignment(A) :-
+compound(A) :- sides(A, _, _), L:parent(O, A, "operator", _), L:text(O, Op), Op != "=".
+same_assign(A) :-
+  sides(A, _, _),
   L:node(A, Kind, _, _, _),
   matchesRegex(Kind, "assign"),
   !matchesRegex(Kind, "augmented|operator_assignment|compound"),
   !compound(A).
-same_assign(A) :-
-  assignment(A),
-  sides(A, X, Y),
-  L:shape(X, Shape),
-  L:shape(Y, Shape).
 ${inMacro("same_assign(N)")}
 found(File, Line) :-
   L:file(File),
@@ -268,28 +264,33 @@ next(I, J) :-
   L:node(J, Kind, _, _, _),
   matchesRegex(Kind, "^(elif|elsif|else_if|elseif)"),
   condition(J, _).
-member(I, I) :- condition(I, _).
+member(I, I) :- next(I, _).
 member(R, J) :- member(R, I), next(I, J).
+in_chain(J) :- member(_, J).
 tested(R, J, Shape) :- member(R, J), condition(J, C), L:shape(C, Shape), !cut(C).
 % A condition the parser cut short, the node after it a unary operator's: Julia's grammar
 % reads \`x <: T\` as \`x\`, then \`<: T\`.
 cut(C) :-
+  in_chain(I),
+  condition(I, C),
   L:parent(C, I, "condition", N),
   L:parent(U, I, _, M),
   M = (N + 1),
   L:node(U, "unary_expression", _, _, _).
+% Only inspect calls inside chains that actually have a duplicate condition pair.
+dup_pair(R, I, J) :- tested(R, I, Shape), tested(R, J, Shape), I < J.
+dup_chain(R) :- dup_pair(R, _, _).
+dup_member(R, J) :- dup_chain(R), member(R, J).
 % A condition that calls something may answer differently the second time, and change what
 % the next one reads (C's \`errno\`).
-calls(J) :- condition(J, C), inside(C, X), L:node(X, K, _, _, _), matchesRegex(K, "call|invocation").
-inside(C, C) :- condition(_, C).
+calls(J) :- dup_member(_, J), condition(J, C), inside(C, X), L:node(X, K, _, _, _), matchesRegex(K, "call|invocation").
+inside(C, C) :- dup_member(_, J), condition(J, C).
 inside(C, X) :- inside(C, P), L:parent(X, P, _, _).
-changed(R, I, J) :- tested(R, I, _), tested(R, J, _), member(R, K), calls(K), I < K, K < J.
+changed(R, I, J) :- dup_pair(R, I, J), dup_member(R, K), calls(K), I < K, K < J.
 found(File, Line) :-
   L:file(File),
   !generated(File),
-  tested(R, I, Shape),
-  tested(R, J, Shape),
-  I < J,
+  dup_pair(R, I, J),
   !calls(J),
   !changed(R, I, J),
   !broken(R),
@@ -338,25 +339,31 @@ found(File, Line)
 % The two branches of an \`if\`, or of a \`?:\`, as the grammar names them, each written as
 % one node: Dart names each part of a \`?:\`'s branch \`consequence\` (\`s.take(1)\` is three),
 % and PHP each \`elseif\` and \`else\` of an \`if\` its \`alternative\`.
-fields(I, F, count(X)) :- L:parent(X, I, F, _), matchesRegex(F, "^(consequence|body|alternative)$").
+arm_field("consequence").
+arm_field("body").
+arm_field("alternative").
+fields(I, F, count(X)) :- arm_field(F), L:parent(X, I, F, _).
 whole(I, X, F) :- L:parent(X, I, F, _), fields(I, F, 1).
 whole(I, X, "alternative") :- L:parent(X, I, "alternative", _), L:node(X, K, _, _, _), matchesRegex(K, "^else").
 arms(I, X, Y) :- whole(I, X, "consequence"), whole(I, Y, "alternative").
 arms(I, X, Y) :- whole(I, X, "body"), whole(I, Y, "alternative").
 % Kotlin's and Swift's, unnamed: the two blocks either side of an \`if\`'s \`else\`.
+unnamed_arm_kind("block").
+unnamed_arm_kind("statements").
+unnamed_arm_kind("control_structure_body").
 arms(I, X, Y) :-
+  L:node(E, "else", _, _, _),
+  L:parent(E, I, _, B),
   L:node(I, IK, _, _, _),
   matchesRegex(IK, "^if"),
-  L:parent(E, I, _, B),
-  L:node(E, "else", _, _, _),
   L:parent(X, I, _, A),
-  L:parent(Y, I, _, C),
   A < B,
-  B < C,
   L:node(X, K, _, _, _),
-  L:node(Y, K, _, _, _),
-  matchesRegex(K, "^(block|statements|control_structure_body)$").
-hollow(X) :- L:node(X, K, _, _, 0), matchesRegex(K, "block|compound|body|then|else|statement|suite").
+  unnamed_arm_kind(K),
+  L:parent(Y, I, _, C),
+  B < C,
+  L:node(Y, K, _, _, _).
+hollow(X) :- arms(_, X, _), L:node(X, K, _, _, 0), matchesRegex(K, "block|compound|body|then|else|statement|suite").
 % The same code: the branches themselves, the one a wrapper holds (C's \`else_clause\`), or
 % the one statement each holds (Ruby's \`then\` and \`else\`).
 same(I) :- arms(I, X, Y), L:node(X, K, _, _, _), L:node(Y, K, _, _, _), L:shape(X, S), L:shape(Y, S), !hollow(X).
@@ -381,7 +388,7 @@ same(I) :-
   L:shape(X1, S),
   L:shape(Y1, S),
   !keyword(X1).
-keyword(N) :- L:node(N, K, _, _, 0), L:text(N, K).
+keyword(N) :- arms(_, X, _), L:parent(N, X, _, _), L:node(N, K, _, _, 0), L:text(N, K).
 ${broken}
 found(File, Line) :-
   L:file(File),
@@ -467,43 +474,37 @@ found(File, Line)
 % ESLint no-unreachable, C#'s CS0162 (RFD0025). A label after it, a \`case\`, and a \`break\`
 % after a \`return\` in a \`switch\` are left alone, and so is what follows a \`goto\`: it may
 % jump into the very next statement (\`goto inside; for (;;) { inside: ... }\`).
-exits(S) :-
-  L:node(S, K, _, _, _),
-  matchesRegex(K, "^(return|break|continue|throw|next|redo|retry)(_statement|_expression)?$|^control_transfer_statement$|^jump_expression$").
+exit_kind("return"). exit_kind("return_statement"). exit_kind("return_expression").
+exit_kind("break"). exit_kind("break_statement"). exit_kind("break_expression").
+exit_kind("continue"). exit_kind("continue_statement"). exit_kind("continue_expression").
+exit_kind("throw"). exit_kind("throw_statement"). exit_kind("throw_expression").
+exit_kind("next"). exit_kind("next_statement"). exit_kind("next_expression").
+exit_kind("redo"). exit_kind("redo_statement"). exit_kind("redo_expression").
+exit_kind("retry"). exit_kind("retry_statement"). exit_kind("retry_expression").
+exit_kind("control_transfer_statement"). exit_kind("jump_expression").
+exits(S) :- L:node(S, K, _, _, _), exit_kind(K).
+block_kind("block"). block_kind("compound_statement"). block_kind("statement_list").
+block_kind("statements"). block_kind("body_statement"). block_kind("then").
+block_kind("else"). block_kind("do_block"). block_kind("case_statement").
+block_kind("switch_section"). block_kind("block_statement"). block_kind("function_body").
 % The statement, not its keyword (C's \`return_statement\` holds a \`return\`), written in a
 % block, and not right after a macro's call, whose body it may be (\`KJ_IF_SOME(x, m) return
 % x;\`).
-leaves(S) :- exits(S), L:parent(S, P, _, _), !exits(P), block(P), !after_macro(S).
-after_macro(S) :- exits(S), L:parent(S, P, _, I), L:parent(M, P, _, H), H = (I - 1), macro(M).
-macro(M) :- L:parent(C, M, _, 0), L:node(C, "call_expression", _, _, _), L:parent(F, C, "function", _), L:text(F, Name), matchesRegex(Name, "^[A-Z][A-Z0-9_]+$").
-macro(C) :- L:node(C, "call_expression", _, _, _), L:parent(F, C, "function", _), L:text(F, Name), matchesRegex(Name, "^[A-Z][A-Z0-9_]+$").
-block(P) :-
-  L:node(P, K, _, _, _),
-  matchesRegex(K, "^(block|compound_statement|statement_list|statements|body_statement|then|else|do_block|case_statement|switch_section|block_statement|function_body)$").
+exit_in_block(S, P, I) :- exits(S), L:parent(S, P, _, I), !exits(P), L:node(P, PK, _, _, _), block_kind(PK).
+leaves(S) :- exit_in_block(S, _, _), !after_macro(S).
+prev_of_exit(S, M) :- exit_in_block(S, P, I), L:parent(M, P, _, H), H = (I - 1).
+after_macro(S) :- prev_of_exit(S, M), L:parent(C, M, _, 0), L:node(C, "call_expression", _, _, _), L:parent(F, C, "function", _), L:text(F, Name), matchesRegex(Name, "^[A-Z][A-Z0-9_]+$").
+after_macro(S) :- prev_of_exit(S, C), L:node(C, "call_expression", _, _, _), L:parent(F, C, "function", _), L:text(F, Name), matchesRegex(Name, "^[A-Z][A-Z0-9_]+$").
+expr_exit_kind("return_expression"). expr_exit_kind("throw_expression").
+expr_exit_kind("break_expression"). expr_exit_kind("continue_expression").
 leaves(S) :-
-  L:node(S, "expression_statement", _, _, _),
-  L:parent(R, S, _, 0),
   L:node(R, K, _, _, _),
-  matchesRegex(K, "^(return|throw|break|continue)_expression$"),
+  expr_exit_kind(K),
+  L:parent(R, S, _, 0),
+  L:node(S, "expression_statement", _, _, _),
   L:parent(S, P, _, _),
-  block(P).
-keyword(N) :- L:node(N, K, _, _, 0), L:text(N, K).
-% What isn't a statement of its own: a comment, a label, a \`case\`, a keyword that ends the
-% block, a conditional compilation's \`#else\` (and what it holds), and what the parser
-% couldn't read.
-reachable(N) :- L:node(N, K, _, _, _), matchesRegex(K, "comment|label|case|default|^else|^elsif|^when|^rescue|^ensure|^end$|preproc|directive|break_statement|^;$|^ERROR$").
-% A statement that holds a \`case\` or a label can be jumped into: D's \`static if\` and
-% \`foreach\` around a \`case\`, Duff's device.
-held(N, N) :- follows(_, N).
-held(N, C) :- held(N, P), L:parent(C, P, _, _).
-reachable(N) :- held(N, C), L:node(C, K, _, _, _), matchesRegex(K, "label|case").
-% Swift reads an expression on the line after a bare \`return\` as what it returns.
-reachable(N) :- follows(S, N), L:node(S, "control_transfer_statement", _, _, 0), L:text(S, "return").
-% A lone \`;\`, a bare block (C++'s \`return KJ_MAP(x, xs) { ... };\` reads so), and a macro's
-% call (\`KJ_CASE_ONEOF(...)\`), which may expand to a label.
-reachable(N) :- L:text(N, ";").
-reachable(N) :- L:node(N, "compound_statement", _, _, _).
-reachable(N) :- macro(N).
+  L:node(P, PK, _, _, _),
+  block_kind(PK).
 % The statement after \`S\`, past a comment.
 follows(S, N) :- leaves(S), L:parent(S, P, _, I), L:parent(N, P, _, J), J = (I + 1).
 follows(S, N) :-
@@ -514,6 +515,24 @@ follows(S, N) :-
   L:node(C, "comment", _, _, _),
   L:parent(N, P, _, K),
   K = (I + 2).
+keyword(N) :- follows(_, N), L:node(N, K, _, _, 0), L:text(N, K).
+% What isn't a statement of its own: a comment, a label, a \`case\`, a keyword that ends the
+% block, a conditional compilation's \`#else\` (and what it holds), and what the parser
+% couldn't read.
+reachable(N) :- follows(_, N), L:node(N, K, _, _, _), matchesRegex(K, "comment|label|case|default|^else|^elsif|^when|^rescue|^ensure|^end$|preproc|directive|break_statement|^;$|^ERROR$").
+% A statement that holds a \`case\` or a label can be jumped into: D's \`static if\` and
+% \`foreach\` around a \`case\`, Duff's device.
+held(N, N) :- follows(_, N).
+held(N, C) :- held(N, P), L:parent(C, P, _, _).
+reachable(N) :- held(N, C), L:node(C, K, _, _, _), matchesRegex(K, "label|case").
+% Swift reads an expression on the line after a bare \`return\` as what it returns.
+reachable(N) :- follows(S, N), L:node(S, "control_transfer_statement", _, _, 0), L:text(S, "return").
+% A lone \`;\`, a bare block (C++'s \`return KJ_MAP(x, xs) { ... };\` reads so), and a macro's
+% call (\`KJ_CASE_ONEOF(...)\`), which may expand to a label.
+reachable(N) :- follows(_, N), L:text(N, ";").
+reachable(N) :- follows(_, N), L:node(N, "compound_statement", _, _, _).
+reachable(N) :- follows(_, N), L:parent(C, N, _, 0), L:node(C, "call_expression", _, _, _), L:parent(F, C, "function", _), L:text(F, Name), matchesRegex(Name, "^[A-Z][A-Z0-9_]+$").
+reachable(N) :- follows(_, N), L:node(N, "call_expression", _, _, _), L:parent(F, N, "function", _), L:text(F, Name), matchesRegex(Name, "^[A-Z][A-Z0-9_]+$").
 ${broken}
 found(File, Line) :-
   L:file(File),

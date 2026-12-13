@@ -17,18 +17,18 @@ fixed("-lt"). fixed("-gt"). fixed("=").
 % Comparisons a NaN answers differently, of a value with itself.
 nan_check("=="). nan_check("!="). nan_check("==="). nan_check("!=="). nan_check("~=").
 nan_check("/="). nan_check("<>"). nan_check(".eq."). nan_check(".ne.").
-% The two sides of a binary node, as its grammar names them: what's written there, not the
-% parentheses a grammar may name a side too (C++'s `requires (A) && (B)`).
-sides(B, X, Y) :- go:parent(X, B, "left", _), go:parent(Y, B, "right", _), written(X), written(Y).
-sides(B, X, Y) :- go:parent(X, B, "lhs", _), go:parent(Y, B, "rhs", _), written(X), written(Y).
-written(X) :- go:node(X, K, _, _, _), matchesRegex(K, "[a-zA-Z]").
-operator(B, Op) :- go:parent(O, B, "operator", _), go:text(O, Op).
-operator(B, Op) :- go:parent(O, B, "op", _), go:text(O, Op).
-operator(B, Op) :- go:parent(_, B, "lhs", _), go:parent(O, B, "", 1), go:text(O, Op).
+% The two sides of a binary node with identical shapes, as its grammar names them:
+% checking shapes first filters >99% of binary nodes before running any regexes.
+pair_same(B, X, Y) :- go:parent(X, B, "left", _), go:parent(Y, B, "right", _), go:shape(X, Shape), go:shape(Y, Shape).
+pair_same(B, X, Y) :- go:parent(X, B, "lhs", _), go:parent(Y, B, "rhs", _), go:shape(X, Shape), go:shape(Y, Shape).
+written(X) :- pair_same(_, X, _), go:node(X, K, _, _, _), matchesRegex(K, "[a-zA-Z]").
+written(Y) :- pair_same(_, _, Y), go:node(Y, K, _, _, _), matchesRegex(K, "[a-zA-Z]").
+sides(B, X, Y) :- pair_same(B, X, Y), written(X), written(Y).
+operator(B, Op) :- sides(B, _, _), go:parent(O, B, "operator", _), go:text(O, Op).
+operator(B, Op) :- sides(B, _, _), go:parent(O, B, "op", _), go:text(O, Op).
+operator(B, Op) :- sides(B, _, _), go:parent(_, B, "lhs", _), go:parent(O, B, "", 1), go:text(O, Op).
 same(B, X, Op) :-
-  sides(B, X, Y),
-  go:shape(X, Shape),
-  go:shape(Y, Shape),
+  sides(B, X, _),
   operator(B, Op),
   fixed(Op),
   go:node(B, Kind, _, _, _),
@@ -52,7 +52,7 @@ in_macro(N) :-
   go:parent(F, C, "declarator", _),
   go:text(F, Name),
   matchesRegex(Name, "^[A-Z][A-Z0-9_]+$").
-bare(X) :- go:node(X, Kind, _, _, 0), matchesRegex(Kind, "identifier|name|variable").
+bare(X) :- same(_, X, _), go:node(X, Kind, _, _, 0), matchesRegex(Kind, "identifier|name|variable").
 within_side(X, X) :- same(_, X, _).
 within_side(X, C) :- within_side(X, P), go:parent(C, P, _, _).
 % A call with its arguments, or of a function it names (Perl's `shift || shift`): Ruby's

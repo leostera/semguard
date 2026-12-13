@@ -43,7 +43,7 @@ pub mod summary;
 mod unit;
 pub mod units;
 
-pub use frontend::{Frontend, NumberedFile, Summarized};
+pub use frontend::{Frontend, NumberedFile, NumberedFileWithStrings, Summarized};
 pub use summary::FileSummary;
 pub use unit::{Place, Unit};
 
@@ -107,6 +107,24 @@ impl<F: Frontend> Source<F> {
         let text = inputs.read_to_string(&root.join(&*self.name)).ok()?;
         let parsed = F::parse_file(&text)?;
         F::numbered_facts(&self.name, &self.summary, &parsed)
+    }
+
+    /// Like [`Self::numbered_facts`], also returning emitted string hashes when available.
+    #[must_use]
+    pub fn numbered_facts_with_strings(
+        &self,
+        root: &Path,
+        inputs: &Inputs,
+    ) -> Option<frontend::NumberedFileWithStrings> {
+        if !F::USES_AST {
+            return None;
+        }
+        if let Some(parsed) = &self.parsed {
+            return F::numbered_facts_with_strings(&self.name, &self.summary, parsed);
+        }
+        let text = inputs.read_to_string(&root.join(&*self.name)).ok()?;
+        let parsed = F::parse_file(&text)?;
+        F::numbered_facts_with_strings(&self.name, &self.summary, &parsed)
     }
 }
 

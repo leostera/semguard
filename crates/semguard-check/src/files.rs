@@ -3,13 +3,15 @@
 //! kept, never the syntax. A file's syntax means nothing outside it; what files share is
 //! the project's other facts, which rules of the project join.
 
+mod prereq;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use datafox::{DatafoxEnvironment, NumberedFacts, PlanningCache};
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use semguard_cache::Digest;
 use semguard_graph::FactSet;
 use semguard_lang_ts::{CoreGroups, Extraction, Syntax, SyntaxGroups};
@@ -18,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::evaluate::stream::Stream;
 use crate::evaluate::{Binding, EvalError, Site, Status, Store, Violation};
 use crate::rules::{Language, Library, Rule, Scope};
+use prereq::RulePrereq;
 
 /// One answer to a rule, and where it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +50,7 @@ pub struct FileChecks<'a> {
     library: &'a Library,
     stream: Option<&'a Stream<'a>>,
     rules: Vec<&'a Rule>,
+    prereqs: Vec<RulePrereq>,
     /// What every file is evaluated in: its planning cache plans each body once.
     environment: DatafoxEnvironment,
     /// Each rule's key: what it finds in a file is kept under it.
@@ -84,6 +88,10 @@ impl<'a> FileChecks<'a> {
                 .to_string()
             })
             .collect();
+        let prereqs = rules
+            .iter()
+            .map(|rule| RulePrereq::for_rule(rule, library))
+            .collect();
         let took = (0..=rules.len()).map(|_| AtomicU64::new(0)).collect();
         let environment = DatafoxEnvironment::builder()
             .with_planning_cache(PlanningCache::unbounded())
@@ -92,6 +100,7 @@ impl<'a> FileChecks<'a> {
             library,
             stream: None,
             rules,
+            prereqs,
             environment,
             keys,
             took,
@@ -188,7 +197,16 @@ impl<'a> FileChecks<'a> {
     /// If the library or a rule can't be evaluated.
     pub fn check(&self, facts: &FactSet) -> Result<Vec<Vec<Answer>>, EvalError> {
         let store = Store::new(facts, &self.rules).with_environment(self.environment.clone());
-        self.check_store(store)
+        self.check_store(store, None, true)
+    }
+
+    /// Like [`Self::check`], evaluating rules sequentially on the caller's thread.
+    ///
+    /// # Errors
+    /// If the library or a rule can't be evaluated.
+    pub fn check_serial(&self, facts: &FactSet) -> Result<Vec<Vec<Answer>>, EvalError> {
+        let store = Store::new(facts, &self.rules).with_environment(self.environment.clone());
+        self.check_store(store, None, false)
     }
 
     pub(crate) fn check_indexed(
@@ -196,7 +214,7 @@ impl<'a> FileChecks<'a> {
         facts: &FactSet,
     ) -> Result<Vec<Vec<(usize, Answer)>>, EvalError> {
         let store = Store::new(facts, &self.rules).with_environment(self.environment.clone());
-        self.check_store_indexed(store)
+        self.check_store_indexed(store, None, true)
     }
 
     /// What each rule finds in pre-numbered `facts` of one file (e.g., full-AST small
@@ -210,17 +228,38 @@ impl<'a> FileChecks<'a> {
         file: &str,
         definitions: Vec<(Arc<str>, u32)>,
     ) -> Result<Vec<Vec<Answer>>, EvalError> {
+        self.check_numbered_with_strings(facts, file, definitions, None, true)
+    }
+
+    /// Like [`Self::check_numbered`], accepting optional emitted string hashes for sound
+    /// prerequisite pre-filtering and choosing between parallel or serial rule evaluation.
+    ///
+    /// # Errors
+    /// If the library or a rule can't be evaluated.
+    pub fn check_numbered_with_strings(
+        &self,
+        facts: NumberedFacts,
+        file: &str,
+        definitions: Vec<(Arc<str>, u32)>,
+        string_hashes: Option<&FxHashSet<u64>>,
+        parallel_rules: bool,
+    ) -> Result<Vec<Vec<Answer>>, EvalError> {
         let defs: FxHashMap<Arc<str>, Site> = definitions
             .into_iter()
             .map(|(symbol, line)| (symbol, Site::at_line(file.to_owned(), line)))
             .collect();
         let store = Store::from_numbered(facts, defs).with_environment(self.environment.clone());
-        self.check_store(store)
+        self.check_store(store, string_hashes, parallel_rules)
     }
 
-    fn check_store(&self, store: Store) -> Result<Vec<Vec<Answer>>, EvalError> {
+    fn check_store(
+        &self,
+        store: Store,
+        string_hashes: Option<&FxHashSet<u64>>,
+        parallel_rules: bool,
+    ) -> Result<Vec<Vec<Answer>>, EvalError> {
         Ok(self
-            .check_store_indexed(store)?
+            .check_store_indexed(store, string_hashes, parallel_rules)?
             .into_iter()
             .map(|answers| answers.into_iter().map(|(_, answer)| answer).collect())
             .collect())
@@ -229,35 +268,58 @@ impl<'a> FileChecks<'a> {
     fn check_store_indexed(
         &self,
         mut store: Store,
+        string_hashes: Option<&FxHashSet<u64>>,
+        parallel_rules: bool,
     ) -> Result<Vec<Vec<(usize, Answer)>>, EvalError> {
+        // Pre-filter rules whose required base-store string constants are absent from the
+        // file before evaluating the library, so library predicates only needed by skipped
+        // rules are never computed on this file.
+        let string_ok: Vec<bool> = self
+            .prereqs
+            .iter()
+            .map(|prereq| prereq.strings_satisfied(string_hashes))
+            .collect();
+        let active_rules: Vec<&Rule> = self
+            .rules
+            .iter()
+            .zip(&string_ok)
+            .filter_map(|(&rule, &ok)| ok.then_some(rule))
+            .collect();
         let started = Instant::now();
-        store.evaluate_library(self.library, &self.rules)?;
+        if !active_rules.is_empty() {
+            store.evaluate_library(self.library, &active_rules)?;
+        }
         self.add(0, started);
-        // A rule only reads the store, so a file's rules run at once, as files do: a
-        // turn that changed one file waits for its slowest rule, not for all of them.
+        // A rule only reads the store, so a single-file check fans its rules across cores;
+        // multi-file batches already saturate cores across files and run rules serially per
+        // file so each worker holds only one Store in memory at a time.
         let store = &store;
-        self.rules
-            .par_iter()
-            .enumerate()
-            .map(|(at, rule)| {
-                let started = Instant::now();
-                let answers = store
-                    .answers_by_query(rule)?
-                    .into_iter()
-                    .map(|(query_index, bindings)| {
-                        (
-                            query_index,
-                            Answer {
-                                site: store.site(&bindings),
-                                bindings,
-                            },
-                        )
-                    })
-                    .collect();
-                self.add(at + 1, started);
-                Ok(answers)
-            })
-            .collect()
+        let run_rule = |(at, rule): (usize, &&Rule)| {
+            if !string_ok[at] || !store.has_all_predicates(&self.prereqs[at].must_predicates) {
+                return Ok(Vec::new());
+            }
+            let started = Instant::now();
+            let answers = store
+                .answers_by_query(rule)?
+                .into_iter()
+                .map(|(query_index, bindings)| {
+                    (
+                        query_index,
+                        Answer {
+                            site: store.site(&bindings),
+                            bindings,
+                        },
+                    )
+                })
+                .collect();
+            self.add(at + 1, started);
+            Ok(answers)
+        };
+        if parallel_rules {
+            self.rules.par_iter().enumerate().map(run_rule).collect()
+        } else {
+            self.rules.iter().enumerate().map(run_rule).collect()
+        }
     }
 
     fn add(&self, at: usize, started: Instant) {

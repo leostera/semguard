@@ -23,7 +23,7 @@ use crate::files::{self, Answer, Checked, FileChecks};
 use stored::{KeptAnswers, KeptSource, KeptStamp, StoredFacts, TsState};
 
 /// Key under which a worktree's TypeScript state is kept in [`FileCache`].
-const STATE: &str = "ts-state";
+const STATE: &str = "ts-state-v2";
 
 /// Bounded parallel batch size so large monorepos don't hold every file's source text or
 /// temporary `FactSet` in RAM at once.
@@ -319,13 +319,18 @@ impl Plan {
         inputs: &Inputs,
     ) {
         let extracting: FxHashSet<&str> = self.changed.iter().map(|c| c.path.as_str()).collect();
+        let removed: FxHashSet<&str> = self.removed_sources.iter().map(String::as_str).collect();
+        let set_ok = prev.sets_covering(checks.keys());
         let lacking: Vec<&str> = prev
             .sources
             .iter()
             .filter(|(path, entry)| {
                 !extracting.contains(path.as_str())
-                    && !self.removed_sources.iter().any(|r| r == *path)
-                    && !entry.has_all(checks.keys())
+                    && !removed.contains(path.as_str())
+                    && !set_ok
+                        .get(entry.checked_set as usize)
+                        .copied()
+                        .unwrap_or(false)
             })
             .map(|(path, _)| path.as_str())
             .collect();
@@ -361,6 +366,8 @@ struct DerivedFacts {
 }
 
 struct AppliedSources {
+    rule_keys: Vec<String>,
+    rule_sets: Vec<Vec<u32>>,
     sources: FxHashMap<String, Arc<KeptSource>>,
     structure_moved: bool,
     edges_moved: bool,
@@ -376,6 +383,10 @@ fn apply_sources(
     inputs: &Inputs,
 ) -> Result<AppliedSources, EvalError> {
     let extraction = checks.extraction();
+    let mut rule_keys = prev.rule_keys.clone();
+    let mut rule_sets = prev.rule_sets.clone();
+    let (checked_set, key_ids) =
+        TsState::intern_rule_set(&mut rule_keys, &mut rule_sets, checks.keys());
     let mut sources = prev.sources.clone();
     let mut structure_moved = prev.sources.is_empty() && !walk.sources.is_empty();
     let mut edges_moved = structure_moved;
@@ -414,7 +425,8 @@ fn apply_sources(
                 let kept = KeptSource {
                     stamp: file.stamp,
                     facts: encoded,
-                    checked: encode_answers(checks.keys(), &found),
+                    checked_set,
+                    answers: encode_answers(&key_ids, &found),
                 };
                 Ok(Some((kept, edge_changed)))
             })
@@ -446,18 +458,20 @@ fn apply_sources(
                     &file.path,
                     &text,
                 )?;
-                Ok(Some(encode_answers(checks.keys(), &found)))
+                Ok(Some(encode_answers(&key_ids, &found)))
             })
             .collect();
         for (file, result) in chunk.iter().zip(done) {
             let Some(answers) = result? else { continue };
             if let Some(existing) = sources.get(&file.path) {
-                let updated = existing.with_checked(answers);
+                let updated = existing.with_checked(checked_set, answers);
                 sources.insert(file.path.clone(), Arc::new(updated));
             }
         }
     }
     Ok(AppliedSources {
+        rule_keys,
+        rule_sets,
         sources,
         structure_moved,
         edges_moved,
@@ -509,6 +523,8 @@ fn apply_plan(
         || applied.edges_moved;
     Ok(NextState {
         state: TsState {
+            rule_keys: applied.rule_keys,
+            rule_sets: applied.rule_sets,
             sources: applied.sources,
             configs: plan.next_configs.clone(),
             directories: derived.directories,
@@ -535,36 +551,60 @@ fn assemble(
     } else {
         FxHashSet::default()
     };
+    let active_rules: FxHashMap<u32, &crate::rules::Rule> = state
+        .rule_keys
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, key)| {
+            let id = u32::try_from(idx).ok()?;
+            let rule = checks.rule_of(key)?;
+            Some((id, rule))
+        })
+        .collect();
+    let streaming = checks.is_streaming();
+    let chunks: Vec<(FactSet, Vec<(String, Answer)>)> = walk
+        .sources
+        .par_chunks(CHUNK_SIZE)
+        .map(|chunk| {
+            let mut local_facts = FactSet::new();
+            let mut local_found = Vec::new();
+            let mut intern: FxHashMap<Arc<str>, Arc<str>> = FxHashMap::default();
+            for path in chunk {
+                let Some(source) = state.sources.get(path) else {
+                    continue;
+                };
+                source
+                    .facts
+                    .decode_wanted_into(&mut local_facts, wanted_project, &mut intern);
+                for kept in &source.answers {
+                    if kept.bytes.is_empty() {
+                        continue;
+                    }
+                    let Some(&rule) = active_rules.get(&kept.key_id) else {
+                        continue;
+                    };
+                    if let Some(answers) = files::decode(&kept.bytes) {
+                        if streaming && !reported.contains(path.as_str()) {
+                            checks.report_rule(rule, &answers);
+                        }
+                        local_found.extend(
+                            answers
+                                .into_iter()
+                                .map(|answer| (rule.name.clone(), answer)),
+                        );
+                    }
+                }
+            }
+            (local_facts, local_found)
+        })
+        .collect();
     let mut facts = FactSet::new();
     let mut checked = Checked::default();
-    let mut intern: FxHashMap<Arc<str>, Arc<str>> = FxHashMap::default();
-    let keys = checks.keys();
-    for path in &walk.sources {
-        let Some(source) = state.sources.get(path) else {
-            continue;
-        };
-        source
-            .facts
-            .decode_wanted_into(&mut facts, wanted_project, &mut intern);
-        for key in keys {
-            let Some(rule) = checks.rule_of(key) else {
-                continue;
-            };
-            let Some(kept) = source.checked.iter().find(|entry| entry.key == *key) else {
-                continue;
-            };
-            if let Some(answers) = files::decode(&kept.bytes) {
-                if checks.is_streaming() && !reported.contains(path.as_str()) {
-                    checks.report_rule(rule, &answers);
-                }
-                checked.found.extend(
-                    answers
-                        .into_iter()
-                        .map(|answer| (rule.name.clone(), answer)),
-                );
-            }
-        }
+    for (chunk_facts, chunk_found) in chunks {
+        facts.extend(chunk_facts);
+        checked.found.extend(chunk_found);
     }
+    let mut intern: FxHashMap<Arc<str>, Arc<str>> = FxHashMap::default();
     state
         .directories
         .decode_wanted_into(&mut facts, wanted_project, &mut intern);
@@ -579,12 +619,13 @@ fn assemble(
     }
 }
 
-fn encode_answers(keys: &[String], found: &[Vec<Answer>]) -> Vec<KeptAnswers> {
-    keys.iter()
+fn encode_answers(key_ids: &[u32], found: &[Vec<Answer>]) -> Vec<KeptAnswers> {
+    key_ids
+        .iter()
         .zip(found)
-        .map(|(key, answers)| KeptAnswers {
-            key: key.clone(),
-            bytes: files::encode(answers),
+        .filter_map(|(&key_id, answers)| {
+            let bytes = files::encode(answers);
+            (!bytes.is_empty()).then_some(KeptAnswers { key_id, bytes })
         })
         .collect()
 }

@@ -9,14 +9,77 @@ use semguard_cache::{Digest, Observation};
 use semguard_graph::{FactSet, FactValue};
 use serde::{Deserialize, Serialize};
 
-/// Persisted TypeScript state for one worktree: big facts per file plus kept per-file
-/// rule answers, directories, and cycles.
+/// Persisted TypeScript state for one worktree: big facts per file plus compact kept
+/// per-file rule answers (rule keys stored once), directories, and cycles.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(super) struct TsState {
+    pub(super) rule_keys: Vec<String>,
+    pub(super) rule_sets: Vec<Vec<u32>>,
     pub(super) sources: FxHashMap<String, Arc<KeptSource>>,
     pub(super) configs: FxHashMap<String, KeptStamp>,
     pub(super) directories: StoredFacts,
     pub(super) cycles: StoredFacts,
+}
+
+impl TsState {
+    /// Interns `keys` into `rule_keys` and `rule_sets`, returning `(set_id, key_ids)`.
+    pub(super) fn intern_rule_set(
+        rule_keys: &mut Vec<String>,
+        rule_sets: &mut Vec<Vec<u32>>,
+        keys: &[String],
+    ) -> (u32, Vec<u32>) {
+        let mut key_index: FxHashMap<&str, u32> = rule_keys
+            .iter()
+            .enumerate()
+            .filter_map(|(i, k)| u32::try_from(i).ok().map(|id| (k.as_str(), id)))
+            .collect();
+        let mut key_ids = Vec::with_capacity(keys.len());
+        for key in keys {
+            if let Some(&id) = key_index.get(key.as_str()) {
+                key_ids.push(id);
+            } else {
+                let id = u32::try_from(rule_keys.len()).unwrap_or(u32::MAX);
+                rule_keys.push(key.clone());
+                key_ids.push(id);
+                // Rebuilding lookup lazily only on newly added keys keeps borrow lifetimes simple.
+                key_index = rule_keys
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, k)| u32::try_from(i).ok().map(|idx| (k.as_str(), idx)))
+                    .collect();
+            }
+        }
+        let mut sorted = key_ids.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        if let Some(pos) = rule_sets.iter().position(|existing| *existing == sorted) {
+            return (u32::try_from(pos).unwrap_or(u32::MAX), key_ids);
+        }
+        let set_id = u32::try_from(rule_sets.len()).unwrap_or(u32::MAX);
+        rule_sets.push(sorted);
+        (set_id, key_ids)
+    }
+
+    /// Which `rule_sets` indices contain every key in `keys`.
+    pub(super) fn sets_covering(&self, keys: &[String]) -> Vec<bool> {
+        let key_index: FxHashMap<&str, u32> = self
+            .rule_keys
+            .iter()
+            .enumerate()
+            .filter_map(|(i, k)| u32::try_from(i).ok().map(|id| (k.as_str(), id)))
+            .collect();
+        let Some(needed): Option<Vec<u32>> = keys
+            .iter()
+            .map(|k| key_index.get(k.as_str()).copied())
+            .collect()
+        else {
+            return vec![false; self.rule_sets.len()];
+        };
+        self.rule_sets
+            .iter()
+            .map(|set| needed.iter().all(|id| set.binary_search(id).is_ok()))
+            .collect()
+    }
 }
 
 /// Stat observation and content digest of a cached file.
@@ -30,19 +93,11 @@ pub(super) struct KeptStamp {
 pub(super) struct KeptSource {
     pub(super) stamp: KeptStamp,
     pub(super) facts: StoredFacts,
-    pub(super) checked: Vec<KeptAnswers>,
+    pub(super) checked_set: u32,
+    pub(super) answers: Vec<KeptAnswers>,
 }
 
 impl KeptSource {
-    pub(super) fn has_all(&self, keys: &[String]) -> bool {
-        let have: FxHashSet<&str> = self
-            .checked
-            .iter()
-            .map(|entry| entry.key.as_str())
-            .collect();
-        keys.iter().all(|key| have.contains(key.as_str()))
-    }
-
     pub(super) fn with_observation(&self, observation: Observation) -> Self {
         Self {
             stamp: KeptStamp {
@@ -50,22 +105,24 @@ impl KeptSource {
                 digest: self.stamp.digest,
             },
             facts: self.facts.clone(),
-            checked: self.checked.clone(),
+            checked_set: self.checked_set,
+            answers: self.answers.clone(),
         }
     }
 
-    pub(super) fn with_checked(&self, checked: Vec<KeptAnswers>) -> Self {
+    pub(super) fn with_checked(&self, checked_set: u32, answers: Vec<KeptAnswers>) -> Self {
         Self {
             stamp: self.stamp,
             facts: self.facts.clone(),
-            checked,
+            checked_set,
+            answers,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct KeptAnswers {
-    pub(super) key: String,
+    pub(super) key_id: u32,
     pub(super) bytes: Vec<u8>,
 }
 

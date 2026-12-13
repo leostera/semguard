@@ -17,18 +17,18 @@ fixed("-lt"). fixed("-gt"). fixed("=").
 % Comparisons a NaN answers differently, of a value with itself.
 nan_check("=="). nan_check("!="). nan_check("==="). nan_check("!=="). nan_check("~=").
 nan_check("/="). nan_check("<>"). nan_check(".eq."). nan_check(".ne.").
-% The two sides of a binary node, as its grammar names them: what's written there, not the
-% parentheses a grammar may name a side too (C++'s `requires (A) && (B)`).
-sides(B, X, Y) :- zsh:parent(X, B, "left", _), zsh:parent(Y, B, "right", _), written(X), written(Y).
-sides(B, X, Y) :- zsh:parent(X, B, "lhs", _), zsh:parent(Y, B, "rhs", _), written(X), written(Y).
-written(X) :- zsh:node(X, K, _, _, _), matchesRegex(K, "[a-zA-Z]").
-operator(B, Op) :- zsh:parent(O, B, "operator", _), zsh:text(O, Op).
-operator(B, Op) :- zsh:parent(O, B, "op", _), zsh:text(O, Op).
-operator(B, Op) :- zsh:parent(_, B, "lhs", _), zsh:parent(O, B, "", 1), zsh:text(O, Op).
+% The two sides of a binary node with identical shapes, as its grammar names them:
+% checking shapes first filters >99% of binary nodes before running any regexes.
+pair_same(B, X, Y) :- zsh:parent(X, B, "left", _), zsh:parent(Y, B, "right", _), zsh:shape(X, Shape), zsh:shape(Y, Shape).
+pair_same(B, X, Y) :- zsh:parent(X, B, "lhs", _), zsh:parent(Y, B, "rhs", _), zsh:shape(X, Shape), zsh:shape(Y, Shape).
+written(X) :- pair_same(_, X, _), zsh:node(X, K, _, _, _), matchesRegex(K, "[a-zA-Z]").
+written(Y) :- pair_same(_, _, Y), zsh:node(Y, K, _, _, _), matchesRegex(K, "[a-zA-Z]").
+sides(B, X, Y) :- pair_same(B, X, Y), written(X), written(Y).
+operator(B, Op) :- sides(B, _, _), zsh:parent(O, B, "operator", _), zsh:text(O, Op).
+operator(B, Op) :- sides(B, _, _), zsh:parent(O, B, "op", _), zsh:text(O, Op).
+operator(B, Op) :- sides(B, _, _), zsh:parent(_, B, "lhs", _), zsh:parent(O, B, "", 1), zsh:text(O, Op).
 same(B, X, Op) :-
-  sides(B, X, Y),
-  zsh:shape(X, Shape),
-  zsh:shape(Y, Shape),
+  sides(B, X, _),
   operator(B, Op),
   fixed(Op),
   zsh:node(B, Kind, _, _, _),
@@ -52,7 +52,7 @@ in_macro(N) :-
   zsh:parent(F, C, "declarator", _),
   zsh:text(F, Name),
   matchesRegex(Name, "^[A-Z][A-Z0-9_]+$").
-bare(X) :- zsh:node(X, Kind, _, _, 0), matchesRegex(Kind, "identifier|name|variable").
+bare(X) :- same(_, X, _), zsh:node(X, Kind, _, _, 0), matchesRegex(Kind, "identifier|name|variable").
 within_side(X, X) :- same(_, X, _).
 within_side(X, C) :- within_side(X, P), zsh:parent(C, P, _, _).
 % A call with its arguments, or of a function it names (Perl's `shift || shift`): Ruby's

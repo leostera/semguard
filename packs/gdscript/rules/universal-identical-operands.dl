@@ -17,18 +17,18 @@ fixed("-lt"). fixed("-gt"). fixed("=").
 % Comparisons a NaN answers differently, of a value with itself.
 nan_check("=="). nan_check("!="). nan_check("==="). nan_check("!=="). nan_check("~=").
 nan_check("/="). nan_check("<>"). nan_check(".eq."). nan_check(".ne.").
-% The two sides of a binary node, as its grammar names them: what's written there, not the
-% parentheses a grammar may name a side too (C++'s `requires (A) && (B)`).
-sides(B, X, Y) :- gdscript:parent(X, B, "left", _), gdscript:parent(Y, B, "right", _), written(X), written(Y).
-sides(B, X, Y) :- gdscript:parent(X, B, "lhs", _), gdscript:parent(Y, B, "rhs", _), written(X), written(Y).
-written(X) :- gdscript:node(X, K, _, _, _), matchesRegex(K, "[a-zA-Z]").
-operator(B, Op) :- gdscript:parent(O, B, "operator", _), gdscript:text(O, Op).
-operator(B, Op) :- gdscript:parent(O, B, "op", _), gdscript:text(O, Op).
-operator(B, Op) :- gdscript:parent(_, B, "lhs", _), gdscript:parent(O, B, "", 1), gdscript:text(O, Op).
+% The two sides of a binary node with identical shapes, as its grammar names them:
+% checking shapes first filters >99% of binary nodes before running any regexes.
+pair_same(B, X, Y) :- gdscript:parent(X, B, "left", _), gdscript:parent(Y, B, "right", _), gdscript:shape(X, Shape), gdscript:shape(Y, Shape).
+pair_same(B, X, Y) :- gdscript:parent(X, B, "lhs", _), gdscript:parent(Y, B, "rhs", _), gdscript:shape(X, Shape), gdscript:shape(Y, Shape).
+written(X) :- pair_same(_, X, _), gdscript:node(X, K, _, _, _), matchesRegex(K, "[a-zA-Z]").
+written(Y) :- pair_same(_, _, Y), gdscript:node(Y, K, _, _, _), matchesRegex(K, "[a-zA-Z]").
+sides(B, X, Y) :- pair_same(B, X, Y), written(X), written(Y).
+operator(B, Op) :- sides(B, _, _), gdscript:parent(O, B, "operator", _), gdscript:text(O, Op).
+operator(B, Op) :- sides(B, _, _), gdscript:parent(O, B, "op", _), gdscript:text(O, Op).
+operator(B, Op) :- sides(B, _, _), gdscript:parent(_, B, "lhs", _), gdscript:parent(O, B, "", 1), gdscript:text(O, Op).
 same(B, X, Op) :-
-  sides(B, X, Y),
-  gdscript:shape(X, Shape),
-  gdscript:shape(Y, Shape),
+  sides(B, X, _),
   operator(B, Op),
   fixed(Op),
   gdscript:node(B, Kind, _, _, _),
@@ -52,7 +52,7 @@ in_macro(N) :-
   gdscript:parent(F, C, "declarator", _),
   gdscript:text(F, Name),
   matchesRegex(Name, "^[A-Z][A-Z0-9_]+$").
-bare(X) :- gdscript:node(X, Kind, _, _, 0), matchesRegex(Kind, "identifier|name|variable").
+bare(X) :- same(_, X, _), gdscript:node(X, Kind, _, _, 0), matchesRegex(Kind, "identifier|name|variable").
 within_side(X, X) :- same(_, X, _).
 within_side(X, C) :- within_side(X, P), gdscript:parent(C, P, _, _).
 % A call with its arguments, or of a function it names (Perl's `shift || shift`): Ruby's

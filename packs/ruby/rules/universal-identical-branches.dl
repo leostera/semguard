@@ -6,25 +6,31 @@
 % The two branches of an `if`, or of a `?:`, as the grammar names them, each written as
 % one node: Dart names each part of a `?:`'s branch `consequence` (`s.take(1)` is three),
 % and PHP each `elseif` and `else` of an `if` its `alternative`.
-fields(I, F, count(X)) :- ruby:parent(X, I, F, _), matchesRegex(F, "^(consequence|body|alternative)$").
+arm_field("consequence").
+arm_field("body").
+arm_field("alternative").
+fields(I, F, count(X)) :- arm_field(F), ruby:parent(X, I, F, _).
 whole(I, X, F) :- ruby:parent(X, I, F, _), fields(I, F, 1).
 whole(I, X, "alternative") :- ruby:parent(X, I, "alternative", _), ruby:node(X, K, _, _, _), matchesRegex(K, "^else").
 arms(I, X, Y) :- whole(I, X, "consequence"), whole(I, Y, "alternative").
 arms(I, X, Y) :- whole(I, X, "body"), whole(I, Y, "alternative").
 % Kotlin's and Swift's, unnamed: the two blocks either side of an `if`'s `else`.
+unnamed_arm_kind("block").
+unnamed_arm_kind("statements").
+unnamed_arm_kind("control_structure_body").
 arms(I, X, Y) :-
+  ruby:node(E, "else", _, _, _),
+  ruby:parent(E, I, _, B),
   ruby:node(I, IK, _, _, _),
   matchesRegex(IK, "^if"),
-  ruby:parent(E, I, _, B),
-  ruby:node(E, "else", _, _, _),
   ruby:parent(X, I, _, A),
-  ruby:parent(Y, I, _, C),
   A < B,
-  B < C,
   ruby:node(X, K, _, _, _),
-  ruby:node(Y, K, _, _, _),
-  matchesRegex(K, "^(block|statements|control_structure_body)$").
-hollow(X) :- ruby:node(X, K, _, _, 0), matchesRegex(K, "block|compound|body|then|else|statement|suite").
+  unnamed_arm_kind(K),
+  ruby:parent(Y, I, _, C),
+  B < C,
+  ruby:node(Y, K, _, _, _).
+hollow(X) :- arms(_, X, _), ruby:node(X, K, _, _, 0), matchesRegex(K, "block|compound|body|then|else|statement|suite").
 % The same code: the branches themselves, the one a wrapper holds (C's `else_clause`), or
 % the one statement each holds (Ruby's `then` and `else`).
 same(I) :- arms(I, X, Y), ruby:node(X, K, _, _, _), ruby:node(Y, K, _, _, _), ruby:shape(X, S), ruby:shape(Y, S), !hollow(X).
@@ -49,7 +55,7 @@ same(I) :-
   ruby:shape(X1, S),
   ruby:shape(Y1, S),
   !keyword(X1).
-keyword(N) :- ruby:node(N, K, _, _, 0), ruby:text(N, K).
+keyword(N) :- arms(_, X, _), ruby:parent(N, X, _, _), ruby:node(N, K, _, _, 0), ruby:text(N, K).
 % Code the parser couldn't read all of: an `ERROR`, and every node it's written in. Its
 % statements may be in the wrong place (a C macro it didn't expand), so they aren't read.
 broken(E) :- ruby:node(E, "ERROR", _, _, _).

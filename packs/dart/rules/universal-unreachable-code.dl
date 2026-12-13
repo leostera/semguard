@@ -5,43 +5,37 @@
 % ESLint no-unreachable, C#'s CS0162 (RFD0025). A label after it, a `case`, and a `break`
 % after a `return` in a `switch` are left alone, and so is what follows a `goto`: it may
 % jump into the very next statement (`goto inside; for (;;) { inside: ... }`).
-exits(S) :-
-  dart:node(S, K, _, _, _),
-  matchesRegex(K, "^(return|break|continue|throw|next|redo|retry)(_statement|_expression)?$|^control_transfer_statement$|^jump_expression$").
+exit_kind("return"). exit_kind("return_statement"). exit_kind("return_expression").
+exit_kind("break"). exit_kind("break_statement"). exit_kind("break_expression").
+exit_kind("continue"). exit_kind("continue_statement"). exit_kind("continue_expression").
+exit_kind("throw"). exit_kind("throw_statement"). exit_kind("throw_expression").
+exit_kind("next"). exit_kind("next_statement"). exit_kind("next_expression").
+exit_kind("redo"). exit_kind("redo_statement"). exit_kind("redo_expression").
+exit_kind("retry"). exit_kind("retry_statement"). exit_kind("retry_expression").
+exit_kind("control_transfer_statement"). exit_kind("jump_expression").
+exits(S) :- dart:node(S, K, _, _, _), exit_kind(K).
+block_kind("block"). block_kind("compound_statement"). block_kind("statement_list").
+block_kind("statements"). block_kind("body_statement"). block_kind("then").
+block_kind("else"). block_kind("do_block"). block_kind("case_statement").
+block_kind("switch_section"). block_kind("block_statement"). block_kind("function_body").
 % The statement, not its keyword (C's `return_statement` holds a `return`), written in a
 % block, and not right after a macro's call, whose body it may be (`KJ_IF_SOME(x, m) return
 % x;`).
-leaves(S) :- exits(S), dart:parent(S, P, _, _), !exits(P), block(P), !after_macro(S).
-after_macro(S) :- exits(S), dart:parent(S, P, _, I), dart:parent(M, P, _, H), H = (I - 1), macro(M).
-macro(M) :- dart:parent(C, M, _, 0), dart:node(C, "call_expression", _, _, _), dart:parent(F, C, "function", _), dart:text(F, Name), matchesRegex(Name, "^[A-Z][A-Z0-9_]+$").
-macro(C) :- dart:node(C, "call_expression", _, _, _), dart:parent(F, C, "function", _), dart:text(F, Name), matchesRegex(Name, "^[A-Z][A-Z0-9_]+$").
-block(P) :-
-  dart:node(P, K, _, _, _),
-  matchesRegex(K, "^(block|compound_statement|statement_list|statements|body_statement|then|else|do_block|case_statement|switch_section|block_statement|function_body)$").
+exit_in_block(S, P, I) :- exits(S), dart:parent(S, P, _, I), !exits(P), dart:node(P, PK, _, _, _), block_kind(PK).
+leaves(S) :- exit_in_block(S, _, _), !after_macro(S).
+prev_of_exit(S, M) :- exit_in_block(S, P, I), dart:parent(M, P, _, H), H = (I - 1).
+after_macro(S) :- prev_of_exit(S, M), dart:parent(C, M, _, 0), dart:node(C, "call_expression", _, _, _), dart:parent(F, C, "function", _), dart:text(F, Name), matchesRegex(Name, "^[A-Z][A-Z0-9_]+$").
+after_macro(S) :- prev_of_exit(S, C), dart:node(C, "call_expression", _, _, _), dart:parent(F, C, "function", _), dart:text(F, Name), matchesRegex(Name, "^[A-Z][A-Z0-9_]+$").
+expr_exit_kind("return_expression"). expr_exit_kind("throw_expression").
+expr_exit_kind("break_expression"). expr_exit_kind("continue_expression").
 leaves(S) :-
-  dart:node(S, "expression_statement", _, _, _),
-  dart:parent(R, S, _, 0),
   dart:node(R, K, _, _, _),
-  matchesRegex(K, "^(return|throw|break|continue)_expression$"),
+  expr_exit_kind(K),
+  dart:parent(R, S, _, 0),
+  dart:node(S, "expression_statement", _, _, _),
   dart:parent(S, P, _, _),
-  block(P).
-keyword(N) :- dart:node(N, K, _, _, 0), dart:text(N, K).
-% What isn't a statement of its own: a comment, a label, a `case`, a keyword that ends the
-% block, a conditional compilation's `#else` (and what it holds), and what the parser
-% couldn't read.
-reachable(N) :- dart:node(N, K, _, _, _), matchesRegex(K, "comment|label|case|default|^else|^elsif|^when|^rescue|^ensure|^end$|preproc|directive|break_statement|^;$|^ERROR$").
-% A statement that holds a `case` or a label can be jumped into: D's `static if` and
-% `foreach` around a `case`, Duff's device.
-held(N, N) :- follows(_, N).
-held(N, C) :- held(N, P), dart:parent(C, P, _, _).
-reachable(N) :- held(N, C), dart:node(C, K, _, _, _), matchesRegex(K, "label|case").
-% Swift reads an expression on the line after a bare `return` as what it returns.
-reachable(N) :- follows(S, N), dart:node(S, "control_transfer_statement", _, _, 0), dart:text(S, "return").
-% A lone `;`, a bare block (C++'s `return KJ_MAP(x, xs) { ... };` reads so), and a macro's
-% call (`KJ_CASE_ONEOF(...)`), which may expand to a label.
-reachable(N) :- dart:text(N, ";").
-reachable(N) :- dart:node(N, "compound_statement", _, _, _).
-reachable(N) :- macro(N).
+  dart:node(P, PK, _, _, _),
+  block_kind(PK).
 % The statement after `S`, past a comment.
 follows(S, N) :- leaves(S), dart:parent(S, P, _, I), dart:parent(N, P, _, J), J = (I + 1).
 follows(S, N) :-
@@ -52,6 +46,24 @@ follows(S, N) :-
   dart:node(C, "comment", _, _, _),
   dart:parent(N, P, _, K),
   K = (I + 2).
+keyword(N) :- follows(_, N), dart:node(N, K, _, _, 0), dart:text(N, K).
+% What isn't a statement of its own: a comment, a label, a `case`, a keyword that ends the
+% block, a conditional compilation's `#else` (and what it holds), and what the parser
+% couldn't read.
+reachable(N) :- follows(_, N), dart:node(N, K, _, _, _), matchesRegex(K, "comment|label|case|default|^else|^elsif|^when|^rescue|^ensure|^end$|preproc|directive|break_statement|^;$|^ERROR$").
+% A statement that holds a `case` or a label can be jumped into: D's `static if` and
+% `foreach` around a `case`, Duff's device.
+held(N, N) :- follows(_, N).
+held(N, C) :- held(N, P), dart:parent(C, P, _, _).
+reachable(N) :- held(N, C), dart:node(C, K, _, _, _), matchesRegex(K, "label|case").
+% Swift reads an expression on the line after a bare `return` as what it returns.
+reachable(N) :- follows(S, N), dart:node(S, "control_transfer_statement", _, _, 0), dart:text(S, "return").
+% A lone `;`, a bare block (C++'s `return KJ_MAP(x, xs) { ... };` reads so), and a macro's
+% call (`KJ_CASE_ONEOF(...)`), which may expand to a label.
+reachable(N) :- follows(_, N), dart:text(N, ";").
+reachable(N) :- follows(_, N), dart:node(N, "compound_statement", _, _, _).
+reachable(N) :- follows(_, N), dart:parent(C, N, _, 0), dart:node(C, "call_expression", _, _, _), dart:parent(F, C, "function", _), dart:text(F, Name), matchesRegex(Name, "^[A-Z][A-Z0-9_]+$").
+reachable(N) :- follows(_, N), dart:node(N, "call_expression", _, _, _), dart:parent(F, N, "function", _), dart:text(F, Name), matchesRegex(Name, "^[A-Z][A-Z0-9_]+$").
 % Code the parser couldn't read all of: an `ERROR`, and every node it's written in. Its
 % statements may be in the wrong place (a C macro it didn't expand), so they aren't read.
 broken(E) :- dart:node(E, "ERROR", _, _, _).

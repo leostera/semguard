@@ -4,35 +4,6 @@
 %
 % Source: gcc/clang -Wimplicit-fallthrough; SEI CERT MSC17-C
 
-c_exit_node(Node) :-
-  c:node(Node, Kind, _, _, _),
-  matchesRegex(Kind, "^(break_statement|return_statement|goto_statement|continue_statement)$").
-
-c_exit_up(Node, P) :-
-  c_exit_node(Node),
-  c:parent(Node, P, _, _).
-c_exit_up(Node, P) :-
-  c_exit_up(Node, M),
-  !c:node(M, "case_statement", _, _, _),
-  !c:node(M, "switch_statement", _, _, _),
-  c:parent(M, P, _, _).
-
-c_case_has_stmt(Case) :-
-  c:node(Case, "case_statement", _, _, _),
-  c:parent(S, Case, _, _),
-  c:node(S, Kind, _, _, _),
-  matchesRegex(Kind, "^(expression_statement|compound_statement|if_statement|for_statement|while_statement|return_statement|break_statement|goto_statement|continue_statement|declaration)$").
-
-c_case_exits(Case) :-
-  c_exit_up(_, Case),
-  c:node(Case, "case_statement", _, _, _).
-c_case_exits(Case) :-
-  c:node(Case, "case_statement", Start, End, _),
-  c:comment(_, _, Text, _, CLine),
-  CLine >= Start,
-  CLine <= (End + 1),
-  matchesRegex(Text, "(?i)fall[- ]?through").
-
 c_case_max_idx(Body, max(Idx)) :-
   c:node(Case, "case_statement", _, _, _),
   c:parent(Case, Body, _, Idx).
@@ -43,12 +14,50 @@ c_case_not_last(Case) :-
   c_case_max_idx(Body, MaxIdx),
   Idx < MaxIdx.
 
+c_stmt_kind("expression_statement"). c_stmt_kind("compound_statement").
+c_stmt_kind("if_statement"). c_stmt_kind("for_statement").
+c_stmt_kind("while_statement"). c_stmt_kind("return_statement").
+c_stmt_kind("break_statement"). c_stmt_kind("goto_statement").
+c_stmt_kind("continue_statement"). c_stmt_kind("declaration").
+
+c_case_cand(Case, Line) :-
+  c_case_not_last(Case),
+  c:node(Case, "case_statement", Line, _, _),
+  c:parent(S, Case, _, _),
+  c:node(S, Kind, _, _, _),
+  c_stmt_kind(Kind).
+
+c_has_case_cand("yes") :- c_case_cand(_, _).
+
+c_exit_kind("break_statement"). c_exit_kind("return_statement").
+c_exit_kind("goto_statement"). c_exit_kind("continue_statement").
+
+c_exit_up(Node, P) :-
+  c_has_case_cand("yes"),
+  c:node(Node, Kind, _, _, _),
+  c_exit_kind(Kind),
+  c:parent(Node, P, _, _).
+c_exit_up(Node, P) :-
+  c_exit_up(Node, M),
+  !c:node(M, "case_statement", _, _, _),
+  !c:node(M, "switch_statement", _, _, _),
+  c:parent(M, P, _, _).
+
+c_case_exits(Case) :-
+  c_case_cand(Case, _),
+  c_exit_up(_, Case).
+c_case_exits(Case) :-
+  c_case_cand(Case, _),
+  c:node(Case, "case_statement", Start, End, _),
+  c:comment(_, _, Text, _, CLine),
+  CLine >= Start,
+  CLine <= (End + 1),
+  matchesRegex(Text, "(?i)fall[- ]?through").
+
 missing_break(File, Line) :-
   c:file(File),
   !c_test_file(File),
-  c:node(Case, "case_statement", Line, _, _),
-  c_case_not_last(Case),
-  c_case_has_stmt(Case),
+  c_case_cand(Case, Line),
   !c_case_exits(Case).
 
 missing_break(File, Line)

@@ -33,28 +33,33 @@ next(I, J) :-
   cpp:node(J, Kind, _, _, _),
   matchesRegex(Kind, "^(elif|elsif|else_if|elseif)"),
   condition(J, _).
-member(I, I) :- condition(I, _).
+member(I, I) :- next(I, _).
 member(R, J) :- member(R, I), next(I, J).
+in_chain(J) :- member(_, J).
 tested(R, J, Shape) :- member(R, J), condition(J, C), cpp:shape(C, Shape), !cut(C).
 % A condition the parser cut short, the node after it a unary operator's: Julia's grammar
 % reads `x <: T` as `x`, then `<: T`.
 cut(C) :-
+  in_chain(I),
+  condition(I, C),
   cpp:parent(C, I, "condition", N),
   cpp:parent(U, I, _, M),
   M = (N + 1),
   cpp:node(U, "unary_expression", _, _, _).
+% Only inspect calls inside chains that actually have a duplicate condition pair.
+dup_pair(R, I, J) :- tested(R, I, Shape), tested(R, J, Shape), I < J.
+dup_chain(R) :- dup_pair(R, _, _).
+dup_member(R, J) :- dup_chain(R), member(R, J).
 % A condition that calls something may answer differently the second time, and change what
 % the next one reads (C's `errno`).
-calls(J) :- condition(J, C), inside(C, X), cpp:node(X, K, _, _, _), matchesRegex(K, "call|invocation").
-inside(C, C) :- condition(_, C).
+calls(J) :- dup_member(_, J), condition(J, C), inside(C, X), cpp:node(X, K, _, _, _), matchesRegex(K, "call|invocation").
+inside(C, C) :- dup_member(_, J), condition(J, C).
 inside(C, X) :- inside(C, P), cpp:parent(X, P, _, _).
-changed(R, I, J) :- tested(R, I, _), tested(R, J, _), member(R, K), calls(K), I < K, K < J.
+changed(R, I, J) :- dup_pair(R, I, J), dup_member(R, K), calls(K), I < K, K < J.
 found(File, Line) :-
   cpp:file(File),
   !generated(File),
-  tested(R, I, Shape),
-  tested(R, J, Shape),
-  I < J,
+  dup_pair(R, I, J),
   !calls(J),
   !changed(R, I, J),
   !broken(R),
