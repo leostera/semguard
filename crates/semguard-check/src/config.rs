@@ -7,10 +7,26 @@ use globset::{Glob, GlobSet, GlobSetBuilder};
 use rustc_hash::FxHashMap;
 use semguard_cache::walk::IgnoreFiles;
 use semguard_cache::{Inputs, Kind};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use crate::rules::IgnorePolicy;
 use crate::severity::Severity;
+
+/// Whether suppression comments may ignore a rule, and whether they need a reason.
+///
+/// A rule opts into `reason` or `never` via `% semguard-ignore:` in its leading comment,
+/// or a project sets a default in `semguard.toml` (`rules.inline_ignore` / `[rules.ignore]`).
+/// Rules allow suppression unless their authors or project configuration choose otherwise.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IgnorePolicy {
+    /// Any inline `semguard: -<rule>` comment suppresses this rule.
+    #[default]
+    Allow,
+    /// Inline `semguard: -<rule>` comments must include a non-empty reason.
+    RequireReason,
+    /// Inline `semguard: -<rule>` and `semguard-file: -<rule>` comments cannot suppress this rule.
+    Never,
+}
 
 /// The configuration file's name, at the project root.
 pub const FILE: &str = "semguard.toml";

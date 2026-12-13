@@ -671,7 +671,7 @@ pub fn handle(m: Msg, cfg: &Config) -> u8 {
 "#;
     write(root, "src/lib.rs", source);
 
-    // Project-level field attributes and visibility (Issue #9 & #6)
+    // Project-level field attributes and visibility
     let facts = analyze(root).facts;
     let has = |relation: &str, row: &str| {
         let found = rows(&facts, relation);
@@ -688,7 +688,7 @@ pub fn handle(m: Msg, cfg: &Config) -> u8 {
     has("rust:field_visibility", "app::Config 1 pub(crate)");
     has("rust:field_visibility", "app::Config 2 private");
 
-    // Per-file raw_ast syntax facts (Issue #6)
+    // Per-file raw_ast syntax facts
     let syntax = semguard_lang_rust::syntax_facts("src/lib.rs", source);
     let node_texts: Vec<(String, String)> = syntax
         .get("rust:text")

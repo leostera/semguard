@@ -16,7 +16,6 @@ use std::path::{Path, PathBuf};
 use datafox::{Clause, Program, Query, Term};
 use rustc_hash::FxHashMap;
 use semguard_cache::{Digest, Inputs};
-use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 use crate::severity::Severity;
@@ -164,21 +163,7 @@ impl Library {
     }
 }
 
-/// Whether suppression comments may ignore a rule, and whether they need a reason.
-///
-/// A rule opts into `reason` or `never` via `% semguard-ignore:` in its leading comment.
-/// Rules allow suppression unless their authors choose otherwise.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum IgnorePolicy {
-    /// Any inline `semguard: -<rule>` comment suppresses this rule.
-    #[default]
-    Allow,
-    /// Inline `semguard: -<rule>` comments must include a non-empty reason.
-    RequireReason,
-    /// Inline and file-level suppression comments cannot suppress this rule.
-    Never,
-}
+pub use crate::config::IgnorePolicy;
 
 /// A rule, ready to run.
 #[derive(Debug, Clone)]

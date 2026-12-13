@@ -74,6 +74,7 @@ fn success(out: &Output) {
 #[test]
 fn noninteractive_init_never_installs_hooks_implicitly() {
     let repo = Repo::new();
+    std::fs::write(repo.tree.join("package.json"), "{}\n").unwrap();
     let out = repo.init(&repo.tree, &[]);
     success(&out);
     assert_eq!(out.stderr, b"");

@@ -128,7 +128,7 @@ pub fn of_a_file(relation: &str) -> bool {
 
 /// Which subsets of a file's syntax facts to extract.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 pub struct SyntaxGroups {
     pub ast: bool,
     pub comments: bool,
@@ -245,7 +245,7 @@ impl SyntaxGroups {
 
 /// Which non-syntax extraction phases a check needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(clippy::struct_excessive_bools)]
 pub struct CoreGroups {
     pub declarations: bool,
     pub imports: bool,
