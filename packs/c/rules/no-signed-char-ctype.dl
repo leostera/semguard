@@ -24,19 +24,28 @@ c_char_param(Fn, Var) :-
   c:node(Id, "identifier", _, _, _),
   c:text(Id, Var).
 
-c_in_fn(X, Fn) :- c:parent(X, Fn, _, _), c:node(Fn, "function_definition", _, _, _).
-c_in_fn(X, Fn) :- c:parent(X, M, _, _), !c:node(M, "function_definition", _, _, _), c_in_fn(M, Fn).
-
-bad_ctype(File, Line, Name) :-
-  c:file(File),
-  !c_test_file(File),
+c_ctype_cand(Call, Name, Line, Var) :-
   c_ctype_fn(Call, Name, Line),
-  c_in_fn(Call, Fn),
   c:parent(Args, Call, "arguments", _),
   c:parent(Arg, Args, _, 0),
   !c_arg_cast(Arg),
   c:node(Arg, "identifier", _, _, _),
-  c:text(Arg, Var),
+  c:text(Arg, Var).
+
+c_ctype_up(Call, P) :-
+  c_ctype_cand(Call, _, _, _),
+  c:parent(Call, P, _, _).
+c_ctype_up(Call, P) :-
+  c_ctype_up(Call, M),
+  !c:node(M, "function_definition", _, _, _),
+  c:parent(M, P, _, _).
+
+bad_ctype(File, Line, Name) :-
+  c:file(File),
+  !c_test_file(File),
+  c_ctype_cand(Call, Name, Line, Var),
+  c_ctype_up(Call, Fn),
+  c:node(Fn, "function_definition", _, _, _),
   c_char_param(Fn, Var).
 
 bad_ctype(File, Line, Name)

@@ -14,9 +14,6 @@ c_ptr_param(Fn, Var) :-
   c:parent(Id, Ptr, "declarator", _),
   c:text(Id, Var).
 
-c_in_func(X, Fn) :- c:parent(X, Fn, _, _), c:node(Fn, "function_definition", _, _, _).
-c_in_func(X, Fn) :- c:parent(X, M, _, _), !c:node(M, "function_definition", _, _, _), c_in_func(M, Fn).
-
 c_sizeof_ident(Sizeof, Var) :-
   c:node(Sizeof, "sizeof_expression", _, _, _),
   c:parent(P, Sizeof, "value", _),
@@ -30,15 +27,27 @@ c_sizeof_ident(Sizeof, Var) :-
   c:node(Id, "identifier", _, _, _),
   c:text(Id, Var).
 
-bad_mem_size(File, Line, Var) :-
-  c:file(File),
-  !c_test_file(File),
+c_mem_cand(Call, Line, Var) :-
   c_call_name(Call, Name, Line),
   matchesRegex(Name, "^(memset|memcpy|memmove)$"),
   c:parent(Args, Call, "arguments", _),
   c:parent(SizeArg, Args, _, 2),
-  c_sizeof_ident(SizeArg, Var),
-  c_in_func(Call, Fn),
+  c_sizeof_ident(SizeArg, Var).
+
+c_mem_up(Call, P) :-
+  c_mem_cand(Call, _, _),
+  c:parent(Call, P, _, _).
+c_mem_up(Call, P) :-
+  c_mem_up(Call, M),
+  !c:node(M, "function_definition", _, _, _),
+  c:parent(M, P, _, _).
+
+bad_mem_size(File, Line, Var) :-
+  c:file(File),
+  !c_test_file(File),
+  c_mem_cand(Call, Line, Var),
+  c_mem_up(Call, Fn),
+  c:node(Fn, "function_definition", _, _, _),
   c_ptr_param(Fn, Var).
 
 bad_mem_size(File, Line, Var)

@@ -8,10 +8,21 @@
 sides(B, X, Y) :- ruby:parent(X, B, "left", _), ruby:parent(Y, B, "right", _), written(X), written(Y).
 sides(B, X, Y) :- ruby:parent(X, B, "lhs", _), ruby:parent(Y, B, "rhs", _), written(X), written(Y).
 written(X) :- ruby:node(X, K, _, _, _), matchesRegex(K, "[a-zA-Z]").
+compound(A) :- ruby:parent(O, A, "operator", _), ruby:text(O, Op), Op != "=".
+assignment(A) :-
+  ruby:node(A, Kind, _, _, _),
+  matchesRegex(Kind, "assign"),
+  !matchesRegex(Kind, "augmented|operator_assignment|compound"),
+  !compound(A).
+same_assign(A) :-
+  assignment(A),
+  sides(A, X, Y),
+  ruby:shape(X, Shape),
+  ruby:shape(Y, Shape).
 % Code in a macro's arguments (`JSG_TS_OVERRIDE(type T = T)`), which needn't be read as written,
 % and in a template's arguments, where an assignment isn't C++ (TypeScript's `<T = T>`, in
 % such a macro, reads so).
-up(N, N) :- sides(N, _, _).
+up(N, N) :- same_assign(N).
 up(N, P) :- up(N, C), ruby:parent(C, P, _, _).
 in_macro(N) :- up(N, C), ruby:node(C, "template_argument_list", _, _, _).
 in_macro(N) :-
@@ -27,19 +38,10 @@ in_macro(N) :-
   ruby:parent(F, C, "declarator", _),
   ruby:text(F, Name),
   matchesRegex(Name, "^[A-Z][A-Z0-9_]+$").
-compound(A) :- ruby:parent(O, A, "operator", _), ruby:text(O, Op), Op != "=".
-assignment(A) :-
-  ruby:node(A, Kind, _, _, _),
-  matchesRegex(Kind, "assign"),
-  !matchesRegex(Kind, "augmented|operator_assignment|compound"),
-  !compound(A).
 found(File, Line) :-
   ruby:file(File),
   !generated(File),
-  assignment(A),
-  sides(A, X, Y),
-  ruby:shape(X, Shape),
-  ruby:shape(Y, Shape),
+  same_assign(A),
   !broken(A),
   !in_macro(A),
   ruby:node(A, _, Line, _, _).

@@ -24,8 +24,20 @@ c_alloc_stmt(Block, Idx, Var) :-
   c:parent(Val, Init, "value", _),
   c_alloc_call(Val).
 
-c_within_stmt(X, Stmt) :- c:parent(X, Stmt, _, _).
-c_within_stmt(X, Stmt) :- c:parent(X, M, _, _), c_within_stmt(M, Stmt), !c:node(M, "compound_statement", _, _, _).
+c_next_after_alloc(NextStmt, Var) :-
+  c:node(Block, "compound_statement", _, _, _),
+  c_alloc_stmt(Block, Idx, Var),
+  c:parent(NextStmt, Block, _, NextIdx),
+  NextIdx = (Idx + 1),
+  !c:node(NextStmt, "if_statement", _, _, _).
+
+c_within_stmt(X, Stmt) :-
+  c_next_after_alloc(Stmt, _),
+  c:parent(X, Stmt, _, _).
+c_within_stmt(X, Stmt) :-
+  c_within_stmt(M, Stmt),
+  !c:node(M, "compound_statement", _, _, _),
+  c:parent(X, M, _, _).
 
 c_deref_var(Stmt, Var, Line) :-
   c_within_stmt(Deref, Stmt),
@@ -49,11 +61,7 @@ c_deref_var(Stmt, Var, Line) :-
 unchecked(File, Line, Var) :-
   c:file(File),
   !c_test_file(File),
-  c:node(Block, "compound_statement", _, _, _),
-  c_alloc_stmt(Block, Idx, Var),
-  c:parent(NextStmt, Block, _, NextIdx),
-  NextIdx = (Idx + 1),
-  !c:node(NextStmt, "if_statement", _, _, _),
+  c_next_after_alloc(NextStmt, Var),
   c_deref_var(NextStmt, Var, Line).
 
 unchecked(File, Line, Var)

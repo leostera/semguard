@@ -6,25 +6,48 @@
 //! reason; `% semguard-ignore: never` rejects line and file suppression comments.
 
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use rustc_hash::FxHashMap;
-use semguard_cache::Inputs;
+use rayon::prelude::*;
+use rustc_hash::{FxHashMap, FxHashSet};
+use semguard_cache::{Digest, FileCache, Inputs, Inspected};
+use serde::{Deserialize, Serialize};
 
 use crate::evaluate::Violation;
 use crate::rules::{IgnorePolicy, Rule};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum Target {
     File,
     Line(u32),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Suppression {
     rule: String,
     reason: String,
     target: Target,
+}
+
+const KEPT_KEY: &str = "suppressions-v1";
+
+/// Cached parsed suppression directives by file path and content digest.
+/// Separates files with no directives (`clean`) from those with directives (`entries`)
+/// so large repositories avoid storing empty vectors for tens of thousands of files.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct KeptSuppressions {
+    clean: FxHashMap<String, Digest>,
+    entries: FxHashMap<String, (Digest, Vec<Suppression>)>,
+}
+
+impl KeptSuppressions {
+    fn get(&self, file: &str, digest: Digest) -> Option<Vec<Suppression>> {
+        if self.clean.get(file) == Some(&digest) {
+            return Some(Vec::new());
+        }
+        let (kept_digest, list) = self.entries.get(file)?;
+        (*kept_digest == digest).then(|| list.clone())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +73,7 @@ pub(crate) struct Filter<'a> {
     by_file: Mutex<FxHashMap<String, Vec<Suppression>>>,
     root: &'a Path,
     inputs: &'a Inputs,
+    cache: Option<&'a FileCache>,
 }
 
 impl<'a> Filter<'a> {
@@ -62,7 +86,13 @@ impl<'a> Filter<'a> {
             by_file: Mutex::default(),
             root,
             inputs,
+            cache: None,
         }
+    }
+
+    pub(crate) fn with_cache(mut self, cache: Option<&'a FileCache>) -> Self {
+        self.cache = cache;
+        self
     }
 
     /// A suppression forbidden by the rule leaves the violation with an explanatory note.
@@ -70,17 +100,31 @@ impl<'a> Filter<'a> {
         if violations.is_empty() {
             return;
         }
-        let mut by_file = self.by_file.lock().unwrap_or_else(PoisonError::into_inner);
+        let missing: Vec<String> = {
+            let by_file = self.by_file.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut seen = FxHashSet::default();
+            violations
+                .iter()
+                .filter_map(|violation| violation.site.as_ref().map(|site| &site.file))
+                .filter(|file| !by_file.contains_key(file.as_str()) && seen.insert(file.as_str()))
+                .cloned()
+                .collect()
+        };
+        if !missing.is_empty() {
+            let parsed = self.load_missing(missing);
+            let mut by_file = self.by_file.lock().unwrap_or_else(PoisonError::into_inner);
+            for (file, suppressions) in parsed {
+                by_file.entry(file).or_insert(suppressions);
+            }
+        }
+        let by_file = self.by_file.lock().unwrap_or_else(PoisonError::into_inner);
         violations.retain_mut(|violation| {
             let Some(site) = &violation.site else {
                 return true;
             };
-            let suppressions = by_file.entry(site.file.clone()).or_insert_with(|| {
-                self.inputs
-                    .read_to_string(&self.root.join(&site.file))
-                    .ok()
-                    .map_or_default(|text| parse_file(&text))
-            });
+            let suppressions = by_file
+                .get(site.file.as_str())
+                .map_or(&[][..], Vec::as_slice);
             let policy = self
                 .policies
                 .get(violation.rule.as_str())
@@ -88,6 +132,69 @@ impl<'a> Filter<'a> {
                 .unwrap_or_default();
             keep_violation(violation, site.line, suppressions, policy)
         });
+    }
+
+    fn load_missing(&self, missing: Vec<String>) -> Vec<(String, Vec<Suppression>)> {
+        let Some(cache) = self.cache else {
+            return missing
+                .into_par_iter()
+                .map(|file| {
+                    let suppressions = self
+                        .inputs
+                        .read_to_string(&self.root.join(&file))
+                        .ok()
+                        .map_or_default(|text| parse_file(&text));
+                    (file, suppressions)
+                })
+                .collect();
+        };
+        let prev: Arc<KeptSuppressions> = cache.kept(KEPT_KEY).unwrap_or_default();
+        let loaded: Vec<(String, Vec<Suppression>, Option<Digest>)> = missing
+            .into_par_iter()
+            .map(|file| {
+                let full = self.root.join(&file);
+                let Ok(inspected) = cache.inspect(&file, &full, self.inputs) else {
+                    return (file, Vec::new(), None);
+                };
+                let (digest, bytes_opt) = match inspected {
+                    Inspected::StatHit { digest } => (digest, None),
+                    Inspected::Read { digest, bytes } => (digest, Some(bytes)),
+                };
+                if let Some(suppressions) = prev.get(&file, digest) {
+                    return (file, suppressions, None);
+                }
+                let bytes = match bytes_opt {
+                    Some(bytes) => bytes,
+                    None => match self.inputs.read(&full) {
+                        Ok(bytes) => bytes,
+                        Err(_) => return (file, Vec::new(), None),
+                    },
+                };
+                let text = String::from_utf8_lossy(&bytes);
+                (file, parse_file(&text), Some(digest))
+            })
+            .collect();
+        if loaded.iter().any(|(_, _, digest)| digest.is_some()) {
+            let mut next = (*prev).clone();
+            for (file, suppressions, digest) in &loaded {
+                if let Some(digest) = *digest {
+                    if suppressions.is_empty() {
+                        next.entries.remove(file);
+                        next.clean.insert(file.clone(), digest);
+                    } else {
+                        next.clean.remove(file);
+                        next.entries
+                            .insert(file.clone(), (digest, suppressions.clone()));
+                    }
+                }
+            }
+            cache.keep(KEPT_KEY, next);
+            cache.save();
+        }
+        loaded
+            .into_iter()
+            .map(|(file, suppressions, _)| (file, suppressions))
+            .collect()
     }
 }
 

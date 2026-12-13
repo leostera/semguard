@@ -338,6 +338,7 @@ impl Project {
     pub fn analyze_all(&self, cache: &CacheMode, inputs: &Inputs) -> Result<Analysis, Error> {
         let running = self.running();
         let mut wanted = self.wanted_for(&running);
+        wanted.project_graph = true;
         wanted.core = ON_DEMAND_RELATIONS.to_vec();
         wanted.rust = semguard_lang_rust::Wanted::all();
         wanted.ts_project = None;
@@ -366,6 +367,7 @@ impl Project {
     fn wanted_for(&self, rules: &[&Rule]) -> Wanted<'_> {
         Wanted {
             types: reads(rules, types::RELATION),
+            project_graph: rules.iter().any(|rule| rule.scope == Scope::Project),
             rust: semguard_lang_rust::Wanted::only(|relation| reads(rules, relation)),
             core: on_demand(|relation| reads(rules, relation)),
             ts_project: Some(ts_project_wanted(rules)),
@@ -436,10 +438,12 @@ impl Project {
             add_files(&mut file_stats, summarized.files);
             checked.extend(summarized.checked);
         }
-        stages.time("derive", || {
-            let wanted = |relation: &str| wanted.core.contains(&relation);
-            facts.extend(core_facts_of(&graph, &wanted).facts);
-        });
+        if wanted.project_graph {
+            stages.time("derive", || {
+                let wanted = |relation: &str| wanted.core.contains(&relation);
+                facts.extend(core_facts_of(&graph, &wanted).facts);
+            });
+        }
         if languages.typescript {
             let place = Place {
                 tree,
@@ -492,7 +496,8 @@ impl Project {
             .streaming(wanted.stream);
         let started = Instant::now();
         let sources = rust.file_sources();
-        let checked = syntax_files::check(&checks, &sources, tree, inputs, files, "rust-checked")?;
+        let checked =
+            syntax_files::check(&checks, &sources, tree, inputs, files, "rust-checked-v2")?;
         stages.push("rust.files", started.elapsed());
         Ok(RustAnalysis {
             graph: rust.graph,
@@ -552,9 +557,48 @@ impl Project {
             }
             None => FileCache::disabled(),
         };
-        let project = stages.time(format!("{}.load", F::NAME), || {
-            semguard_lang::load_walked::<F>(place.tree, place.walked, &files, inputs)
-        });
+        let language = F::LANGUAGE;
+        let checks = FileChecks::new(&self.library, wanted.files.of_language(language), language)
+            .streaming(wanted.stream);
+        let kept_as = format!("{}-checked-v2", F::PREFIX);
+        if !wanted.project_graph {
+            let started = Instant::now();
+            let walked = semguard_lang::walked_files::<F>(place.tree, place.walked, inputs);
+            let (checked, stats) = syntax_files::check_walked_files_only::<F>(
+                &checks, walked, inputs, &files, &kept_as,
+            )?;
+            stages.push(format!("{}.files", F::NAME), started.elapsed());
+            stages.time("cache.save", || files.save());
+            return Ok(Some(Summarized {
+                files: FileStats {
+                    by_stat: stats.by_stat,
+                    by_content: stats.by_content,
+                    computed: stats.computed,
+                },
+                checked,
+            }));
+        }
+        let mut stream =
+            syntax_files::StreamChecker::new(&checks, place.tree, inputs, &files, &kept_as);
+        let load_started = Instant::now();
+        let mut file_check_took = Duration::ZERO;
+        let project = semguard_lang::load_walked_streaming::<F, EvalError>(
+            place.tree,
+            place.walked,
+            &files,
+            inputs,
+            |chunk| {
+                let started = Instant::now();
+                let res = stream.check_chunk(chunk);
+                file_check_took += started.elapsed();
+                res
+            },
+        )?;
+        let load_total = load_started.elapsed();
+        stages.push(
+            format!("{}.load", F::NAME),
+            load_total.saturating_sub(file_check_took),
+        );
         // What the last check of this worktree resolved, in a process that checks it again.
         let last = files.left::<semguard_lang::resolve::Resolutions>("resolutions");
         let replay = if files.leaves() {
@@ -568,20 +612,12 @@ impl Project {
         if let Some(resolutions) = resolutions {
             files.leave("resolutions", resolutions);
         }
-        let started = Instant::now();
-        let language = F::LANGUAGE;
-        let checks = FileChecks::new(&self.library, wanted.files.of_language(language), language)
-            .streaming(wanted.stream);
-        let kept_as = format!("{}-checked", F::PREFIX);
-        let checked = syntax_files::check(
-            &checks,
-            &project.sources,
-            place.tree,
-            inputs,
-            &files,
-            &kept_as,
-        )?;
-        stages.push(format!("{}.files", F::NAME), started.elapsed());
+        let finish_started = Instant::now();
+        let checked = stream.finish(&files, &kept_as);
+        stages.push(
+            format!("{}.files", F::NAME),
+            file_check_took + finish_started.elapsed(),
+        );
         stages.time("cache.save", || files.save());
         let files = FileStats {
             by_stat: project.files.by_stat,
@@ -694,7 +730,7 @@ impl Project {
     /// # Errors
     /// If a rule can't be evaluated.
     pub fn evaluate(&self, analysis: &Analysis, inputs: &Inputs) -> Result<Report, Error> {
-        self.evaluate_with(analysis, inputs, &self.running(), None)
+        self.evaluate_with(analysis, inputs, &self.running(), None, None)
     }
 
     fn evaluate_with(
@@ -703,6 +739,7 @@ impl Project {
         inputs: &Inputs,
         running: &[&Rule],
         stream: Option<&Stream<'_>>,
+        suppressions_cache: Option<&FileCache>,
     ) -> Result<Report, Error> {
         let mut timed = Timed {
             stages: analysis.stages.clone(),
@@ -717,7 +754,9 @@ impl Project {
         if let Some(stream) = stream {
             stream.suppress(&mut violations);
         } else if !violations.is_empty() {
-            suppress::Filter::new(running, &self.root, inputs).apply(&mut violations);
+            suppress::Filter::new(running, &self.root, inputs)
+                .with_cache(suppressions_cache)
+                .apply(&mut violations);
         }
         crate::evaluate::sort(&mut violations);
         let gone = classify(&mut violations, &self.baseline);
@@ -938,11 +977,37 @@ impl Project {
     ) -> Result<Report, Error> {
         let running = self.running();
         let defer = |v: &Violation| self.baseline.may_accept(v);
-        let stream = emit.map(|emit| Stream::new(emit, &defer, &running, &self.root, inputs));
+        let suppressions_cache = match cache {
+            CacheMode::Home(home) => {
+                let id = home.project_id(&self.root, self.config.project_id.as_deref());
+                let key = semguard_cache::extractor_key("suppressions", 1);
+                Some(
+                    FileCache::open(home, &id, &self.root, &key)
+                        .remembering(self.memory.as_deref()),
+                )
+            }
+            CacheMode::Disabled => None,
+        };
+        let stream = emit.map(|emit| {
+            Stream::new(
+                emit,
+                &defer,
+                &running,
+                &self.root,
+                inputs,
+                suppressions_cache.as_ref(),
+            )
+        });
         let mut wanted = self.wanted_for(&running);
         wanted.stream = stream.as_ref();
         let analysis = self.analyze_tree(&self.root, cache, inputs, &wanted)?;
-        let report = self.evaluate_with(&analysis, inputs, &running, stream.as_ref());
+        let report = self.evaluate_with(
+            &analysis,
+            inputs,
+            &running,
+            stream.as_ref(),
+            suppressions_cache.as_ref(),
+        );
         // Nothing waits for the graph and its facts to be freed, one allocation at a time.
         #[cfg(not(target_family = "wasm"))]
         std::thread::spawn(move || drop(analysis));
@@ -956,6 +1021,8 @@ impl Project {
 struct Wanted<'r> {
     /// Type facts, from rust-analyzer.
     types: bool,
+    /// Whether any running rule reads project-scoped relations (or `semguard facts` asks for all).
+    project_graph: bool,
     /// The Rust relations that are read.
     rust: semguard_lang_rust::Wanted,
     /// Those of the core relations derived on demand that are read: deriving all of them

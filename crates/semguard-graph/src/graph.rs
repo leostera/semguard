@@ -152,6 +152,8 @@ pub struct Reference {
 pub struct Graph {
     symbols: Vec<Symbol>,
     by_id: FxHashMap<Arc<str>, SymbolIx>,
+    /// Next candidate `#N` suffix per base symbol id, avoiding O(K^2) scans on collisions.
+    next_suffix: FxHashMap<Arc<str>, usize>,
     refs: Vec<Reference>,
 }
 
@@ -190,8 +192,8 @@ impl Graph {
                 id
             }
             std::collections::hash_map::Entry::Occupied(taken) => {
-                let taken = taken.key().to_string();
-                let id: Arc<str> = self.unique_id(taken).into();
+                let base = Arc::clone(taken.key());
+                let id: Arc<str> = self.unique_id(&base).into();
                 self.by_id.insert(Arc::clone(&id), ix);
                 id
             }
@@ -206,15 +208,16 @@ impl Graph {
         ix
     }
 
-    fn unique_id(&self, id: String) -> String {
-        if !self.by_id.contains_key(id.as_str()) {
-            return id;
+    fn unique_id(&mut self, base: &Arc<str>) -> String {
+        let mut n = self.next_suffix.get(base).copied().unwrap_or(2);
+        loop {
+            let candidate = format!("{base} #{n}");
+            n += 1;
+            if !self.by_id.contains_key(candidate.as_str()) {
+                self.next_suffix.insert(Arc::clone(base), n);
+                return candidate;
+            }
         }
-        // At most `len` ids are taken, so one of the first `len + 1` suffixes is free.
-        (2..=self.symbols.len() + 2)
-            .map(|n| format!("{id} #{n}"))
-            .find(|candidate| !self.by_id.contains_key(candidate.as_str()))
-            .expect("some suffix is free")
     }
 
     /// The external symbol at `path` (`["std", "env", "var"]`), with every prefix of it

@@ -22,10 +22,21 @@ nan_check("/="). nan_check("<>"). nan_check(".eq."). nan_check(".ne.").
 sides(B, X, Y) :- go:parent(X, B, "left", _), go:parent(Y, B, "right", _), written(X), written(Y).
 sides(B, X, Y) :- go:parent(X, B, "lhs", _), go:parent(Y, B, "rhs", _), written(X), written(Y).
 written(X) :- go:node(X, K, _, _, _), matchesRegex(K, "[a-zA-Z]").
+operator(B, Op) :- go:parent(O, B, "operator", _), go:text(O, Op).
+operator(B, Op) :- go:parent(O, B, "op", _), go:text(O, Op).
+operator(B, Op) :- go:parent(_, B, "lhs", _), go:parent(O, B, "", 1), go:text(O, Op).
+same(B, X, Op) :-
+  sides(B, X, Y),
+  go:shape(X, Shape),
+  go:shape(Y, Shape),
+  operator(B, Op),
+  fixed(Op),
+  go:node(B, Kind, _, _, _),
+  !matchesRegex(Kind, "assign|let|binding|declaration|definition|match_expr").
 % Code in a macro's arguments (`JSG_TS_OVERRIDE(type T = T)`), which needn't be read as written,
 % and in a template's arguments, where an assignment isn't C++ (TypeScript's `<T = T>`, in
 % such a macro, reads so).
-up(N, N) :- sides(N, _, _).
+up(N, N) :- same(N, _, _).
 up(N, P) :- up(N, C), go:parent(C, P, _, _).
 in_macro(N) :- up(N, C), go:node(C, "template_argument_list", _, _, _).
 in_macro(N) :-
@@ -41,17 +52,6 @@ in_macro(N) :-
   go:parent(F, C, "declarator", _),
   go:text(F, Name),
   matchesRegex(Name, "^[A-Z][A-Z0-9_]+$").
-operator(B, Op) :- go:parent(O, B, "operator", _), go:text(O, Op).
-operator(B, Op) :- go:parent(O, B, "op", _), go:text(O, Op).
-operator(B, Op) :- go:parent(_, B, "lhs", _), go:parent(O, B, "", 1), go:text(O, Op).
-same(B, X, Op) :-
-  sides(B, X, Y),
-  go:shape(X, Shape),
-  go:shape(Y, Shape),
-  operator(B, Op),
-  fixed(Op),
-  go:node(B, Kind, _, _, _),
-  !matchesRegex(Kind, "assign|let|binding|declaration|definition|match_expr").
 bare(X) :- go:node(X, Kind, _, _, 0), matchesRegex(Kind, "identifier|name|variable").
 within_side(X, X) :- same(_, X, _).
 within_side(X, C) :- within_side(X, P), go:parent(C, P, _, _).

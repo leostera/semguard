@@ -8,11 +8,14 @@
 ts_fn_kind("ArrowFunctionExpression").
 ts_fn_kind("Function").
 
-ts_in_cb(N, Cb) :- ts:parent(N, Cb).
-ts_in_cb(N, Cb) :- ts:parent(N, M), ts:node(M, K, _, _, _), !ts_fn_kind(K), ts_in_cb(M, Cb).
+ts_foreach_cb(Call, CbNode, File, Line) :-
+  ts:expr(Call, _, call, forEach, File, Line),
+  ts:argument(Call, 0, Cb),
+  ts:expr_node(Cb, CbNode).
 
-ts:expr(Call, _, call, forEach, File, Line),
-ts:argument(Call, 0, Cb),
-ts:expr_node(Cb, CbNode),
+ts_in_cb(N, Cb) :- ts_foreach_cb(_, Cb, _, _), ts:parent(N, Cb).
+ts_in_cb(N, Cb) :- ts_in_cb(M, Cb), ts:node(M, K, _, _, _), !ts_fn_kind(K), ts:parent(N, M).
+
+ts_foreach_cb(Call, CbNode, File, Line),
 ts_in_cb(Aw, CbNode),
 ts:node(Aw, "AwaitExpression", _, _, _)

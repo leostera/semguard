@@ -4,9 +4,6 @@
 %
 % Source: clang-tidy bugprone-use-after-move; C++ Core Guidelines ES.56
 
-cpp_in_stmt(X, Stmt) :- cpp:parent(X, Stmt, _, _).
-cpp_in_stmt(X, Stmt) :- cpp:parent(X, M, _, _), !cpp:node(M, "compound_statement", _, _, _), cpp_in_stmt(M, Stmt).
-
 cpp_move_call(Call, Var) :-
   cpp:node(Call, "call_expression", _, _, _),
   cpp:parent(Fn, Call, "function", _),
@@ -17,16 +14,36 @@ cpp_move_call(Call, Var) :-
   cpp:node(Arg, "identifier", _, _, _),
   cpp:text(Arg, Var).
 
+cpp_move_up(Call, P) :-
+  cpp_move_call(Call, _),
+  cpp:parent(Call, P, _, _).
+cpp_move_up(Call, P) :-
+  cpp_move_up(Call, M),
+  !cpp:node(M, "compound_statement", _, _, _),
+  cpp:parent(M, P, _, _).
+
 cpp_moved_at(Block, Idx, Var) :-
-  cpp:node(Block, "compound_statement", _, _, _),
+  cpp_move_call(Call, Var),
+  cpp_move_up(Call, Stmt),
   cpp:parent(Stmt, Block, _, Idx),
-  cpp_in_stmt(Call, Stmt),
-  cpp_move_call(Call, Var).
+  cpp:node(Block, "compound_statement", _, _, _).
+
+cpp_after_move_stmt(Stmt, Block, Idx, Var) :-
+  cpp_moved_at(Block, I, Var),
+  cpp:parent(Stmt, Block, _, Idx),
+  Idx > I.
+
+cpp_in_after_stmt(X, Stmt) :-
+  cpp_after_move_stmt(Stmt, _, _, _),
+  cpp:parent(X, Stmt, _, _).
+cpp_in_after_stmt(X, Stmt) :-
+  cpp_in_after_stmt(M, Stmt),
+  !cpp:node(M, "compound_statement", _, _, _),
+  cpp:parent(X, M, _, _).
 
 cpp_reassigned_at(Block, Idx, Var) :-
-  cpp:node(Block, "compound_statement", _, _, _),
-  cpp:parent(Stmt, Block, _, Idx),
-  cpp_in_stmt(Assign, Stmt),
+  cpp_after_move_stmt(Stmt, Block, Idx, Var),
+  cpp_in_after_stmt(Assign, Stmt),
   cpp:node(Assign, "assignment_expression", _, _, _),
   cpp:parent(Left, Assign, "left", _),
   cpp:node(Left, "identifier", _, _, _),
@@ -36,13 +53,12 @@ cpp_reassigned_between(Block, I, J, Var) :-
   cpp_moved_at(Block, I, Var),
   cpp_reassigned_at(Block, K, Var),
   K > I,
-  cpp:parent(_, Block, _, J),
+  cpp_after_move_stmt(_, Block, J, Var),
   K <= J.
 
 cpp_read_at(Block, Idx, Var, Line) :-
-  cpp:node(Block, "compound_statement", _, _, _),
-  cpp:parent(Stmt, Block, _, Idx),
-  cpp_in_stmt(Id, Stmt),
+  cpp_after_move_stmt(Stmt, Block, Idx, Var),
+  cpp_in_after_stmt(Id, Stmt),
   cpp:node(Id, "identifier", Line, _, _),
   cpp:text(Id, Var),
   !cpp_reassigned_at(Block, Idx, Var).

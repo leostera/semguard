@@ -57,6 +57,15 @@ pub enum Found {
     Computed,
 }
 
+/// What inspecting a file against the stat index found without reading a cached blob.
+#[derive(Debug)]
+pub enum Inspected {
+    /// The file's `stat` matched the previous observation, so it wasn't read.
+    StatHit { digest: Digest },
+    /// The file was read and digested (stat missed or changed).
+    Read { digest: Digest, bytes: Vec<u8> },
+}
+
 /// A result, and how it was found.
 #[derive(Debug)]
 pub struct Loaded<T> {
@@ -171,6 +180,51 @@ impl FileCache {
         // A server answers before its disk is written: its next check reads its memory.
         let (dir, key, value) = (dir.clone(), key.to_owned(), Arc::clone(value));
         later::later(move || dir.write(&key, &*value));
+    }
+
+    /// Checks `path` against the stat index without reading or writing any per-file blob.
+    ///
+    /// On a stat hit, returns [`Inspected::StatHit`] without reading the file's bytes.
+    /// Otherwise reads the file, hashes it, records it in both `inputs` and the stat index,
+    /// and returns [`Inspected::Read`].
+    ///
+    /// # Errors
+    /// If the file can't be stat'd or read.
+    pub fn inspect(&self, name: &str, path: &Path, inputs: &Inputs) -> io::Result<Inspected> {
+        let stat = match std::fs::metadata(path) {
+            Ok(meta) => Stat::of(&meta),
+            Err(err) => {
+                inputs.kind(path);
+                return Err(err);
+            }
+        };
+        if self.dir.is_some()
+            && let Some(seen) = self.before.get(name)
+            && seen.observation.holds_for(&stat)
+        {
+            self.remember(name, seen.clone());
+            inputs.saw_read(path, stat, seen.digest);
+            return Ok(Inspected::StatHit {
+                digest: seen.digest,
+            });
+        }
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                inputs.kind(path);
+                return Err(err);
+            }
+        };
+        let digest = Digest::of_bytes(&bytes);
+        inputs.saw_read(path, stat, digest);
+        self.remember(
+            name,
+            Seen {
+                observation: Observation::new(stat, self.started),
+                digest,
+            },
+        );
+        Ok(Inspected::Read { digest, bytes })
     }
 
     /// The result for the file at `path` (named `name`, relative to the worktree's root):

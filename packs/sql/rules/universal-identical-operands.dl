@@ -22,10 +22,21 @@ nan_check("/="). nan_check("<>"). nan_check(".eq."). nan_check(".ne.").
 sides(B, X, Y) :- sql:parent(X, B, "left", _), sql:parent(Y, B, "right", _), written(X), written(Y).
 sides(B, X, Y) :- sql:parent(X, B, "lhs", _), sql:parent(Y, B, "rhs", _), written(X), written(Y).
 written(X) :- sql:node(X, K, _, _, _), matchesRegex(K, "[a-zA-Z]").
+operator(B, Op) :- sql:parent(O, B, "operator", _), sql:text(O, Op).
+operator(B, Op) :- sql:parent(O, B, "op", _), sql:text(O, Op).
+operator(B, Op) :- sql:parent(_, B, "lhs", _), sql:parent(O, B, "", 1), sql:text(O, Op).
+same(B, X, Op) :-
+  sides(B, X, Y),
+  sql:shape(X, Shape),
+  sql:shape(Y, Shape),
+  operator(B, Op),
+  fixed(Op),
+  sql:node(B, Kind, _, _, _),
+  !matchesRegex(Kind, "assign|let|binding|declaration|definition|match_expr").
 % Code in a macro's arguments (`JSG_TS_OVERRIDE(type T = T)`), which needn't be read as written,
 % and in a template's arguments, where an assignment isn't C++ (TypeScript's `<T = T>`, in
 % such a macro, reads so).
-up(N, N) :- sides(N, _, _).
+up(N, N) :- same(N, _, _).
 up(N, P) :- up(N, C), sql:parent(C, P, _, _).
 in_macro(N) :- up(N, C), sql:node(C, "template_argument_list", _, _, _).
 in_macro(N) :-
@@ -41,17 +52,6 @@ in_macro(N) :-
   sql:parent(F, C, "declarator", _),
   sql:text(F, Name),
   matchesRegex(Name, "^[A-Z][A-Z0-9_]+$").
-operator(B, Op) :- sql:parent(O, B, "operator", _), sql:text(O, Op).
-operator(B, Op) :- sql:parent(O, B, "op", _), sql:text(O, Op).
-operator(B, Op) :- sql:parent(_, B, "lhs", _), sql:parent(O, B, "", 1), sql:text(O, Op).
-same(B, X, Op) :-
-  sides(B, X, Y),
-  sql:shape(X, Shape),
-  sql:shape(Y, Shape),
-  operator(B, Op),
-  fixed(Op),
-  sql:node(B, Kind, _, _, _),
-  !matchesRegex(Kind, "assign|let|binding|declaration|definition|match_expr").
 bare(X) :- sql:node(X, Kind, _, _, 0), matchesRegex(Kind, "identifier|name|variable").
 within_side(X, X) :- same(_, X, _).
 within_side(X, C) :- within_side(X, P), sql:parent(C, P, _, _).

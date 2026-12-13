@@ -119,11 +119,12 @@ const sides = `% The two sides of a binary node, as its grammar names them: what
 % parentheses a grammar may name a side too (C++'s \`requires (A) && (B)\`).
 sides(B, X, Y) :- L:parent(X, B, "left", _), L:parent(Y, B, "right", _), written(X), written(Y).
 sides(B, X, Y) :- L:parent(X, B, "lhs", _), L:parent(Y, B, "rhs", _), written(X), written(Y).
-written(X) :- L:node(X, K, _, _, _), matchesRegex(K, "[a-zA-Z]").
-% Code in a macro's arguments (\`JSG_TS_OVERRIDE(type T = T)\`), which needn't be read as written,
+written(X) :- L:node(X, K, _, _, _), matchesRegex(K, "[a-zA-Z]").`;
+
+const inMacro = (seed: string) => `% Code in a macro's arguments (\`JSG_TS_OVERRIDE(type T = T)\`), which needn't be read as written,
 % and in a template's arguments, where an assignment isn't C++ (TypeScript's \`<T = T>\`, in
 % such a macro, reads so).
-up(N, N) :- sides(N, _, _).
+up(N, N) :- ${seed}.
 up(N, P) :- up(N, C), L:parent(C, P, _, _).
 in_macro(N) :- up(N, C), L:node(C, "template_argument_list", _, _, _).
 in_macro(N) :-
@@ -172,6 +173,7 @@ same(B, X, Op) :-
   fixed(Op),
   L:node(B, Kind, _, _, _),
   !matchesRegex(Kind, "assign|let|binding|declaration|definition|match_expr").
+${inMacro("same(N, _, _)")}
 bare(X) :- L:node(X, Kind, _, _, 0), matchesRegex(Kind, "identifier|name|variable").
 within_side(X, X) :- same(_, X, _).
 within_side(X, C) :- within_side(X, P), L:parent(C, P, _, _).
@@ -215,13 +217,16 @@ assignment(A) :-
   matchesRegex(Kind, "assign"),
   !matchesRegex(Kind, "augmented|operator_assignment|compound"),
   !compound(A).
-found(File, Line) :-
-  L:file(File),
-  !generated(File),
+same_assign(A) :-
   assignment(A),
   sides(A, X, Y),
   L:shape(X, Shape),
-  L:shape(Y, Shape),
+  L:shape(Y, Shape).
+${inMacro("same_assign(N)")}
+found(File, Line) :-
+  L:file(File),
+  !generated(File),
+  same_assign(A),
   !broken(A),
   !in_macro(A),
   L:node(A, _, Line, _, _).

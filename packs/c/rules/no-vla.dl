@@ -5,20 +5,31 @@
 %
 % Source: gcc/clang -Wvla; SEI CERT ARR32-C
 
-c_in_fn_body(X) :- c:parent(X, Fn, _, _), c:node(Fn, "function_definition", _, _, _).
-c_in_fn_body(X) :- c:parent(X, M, _, _), !c:node(M, "parameter_list", _, _, _), c_in_fn_body(M).
-
 c_const_size(Size) :- c:node(Size, "number_literal", _, _, _).
 c_const_size(Size) :- c:node(Size, "sizeof_expression", _, _, _).
 c_const_size(Size) :- c:node(Size, "char_literal", _, _, _).
 c_const_size(Size) :- c:node(Size, "identifier", _, _, _), c:text(Size, Name), matchesRegex(Name, "^[A-Z][A-Z0-9_]*$").
 
+c_vla_cand(Arr, Line) :-
+  c:node(Arr, "array_declarator", Line, _, _),
+  c:parent(Size, Arr, "size", _),
+  !c_const_size(Size).
+
+c_vla_up(Arr, P) :-
+  c_vla_cand(Arr, _),
+  c:parent(Arr, P, _, _),
+  !c:node(P, "parameter_list", _, _, _).
+c_vla_up(Arr, P) :-
+  c_vla_up(Arr, M),
+  !c:node(M, "function_definition", _, _, _),
+  c:parent(M, P, _, _),
+  !c:node(P, "parameter_list", _, _, _).
+
 vla(File, Line) :-
   c:file(File),
   !c_test_file(File),
-  c:node(Arr, "array_declarator", Line, _, _),
-  c_in_fn_body(Arr),
-  c:parent(Size, Arr, "size", _),
-  !c_const_size(Size).
+  c_vla_cand(Arr, Line),
+  c_vla_up(Arr, Fn),
+  c:node(Fn, "function_definition", _, _, _).
 
 vla(File, Line)

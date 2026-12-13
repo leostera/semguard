@@ -22,10 +22,21 @@ nan_check("/="). nan_check("<>"). nan_check(".eq."). nan_check(".ne.").
 sides(B, X, Y) :- fortran:parent(X, B, "left", _), fortran:parent(Y, B, "right", _), written(X), written(Y).
 sides(B, X, Y) :- fortran:parent(X, B, "lhs", _), fortran:parent(Y, B, "rhs", _), written(X), written(Y).
 written(X) :- fortran:node(X, K, _, _, _), matchesRegex(K, "[a-zA-Z]").
+operator(B, Op) :- fortran:parent(O, B, "operator", _), fortran:text(O, Op).
+operator(B, Op) :- fortran:parent(O, B, "op", _), fortran:text(O, Op).
+operator(B, Op) :- fortran:parent(_, B, "lhs", _), fortran:parent(O, B, "", 1), fortran:text(O, Op).
+same(B, X, Op) :-
+  sides(B, X, Y),
+  fortran:shape(X, Shape),
+  fortran:shape(Y, Shape),
+  operator(B, Op),
+  fixed(Op),
+  fortran:node(B, Kind, _, _, _),
+  !matchesRegex(Kind, "assign|let|binding|declaration|definition|match_expr").
 % Code in a macro's arguments (`JSG_TS_OVERRIDE(type T = T)`), which needn't be read as written,
 % and in a template's arguments, where an assignment isn't C++ (TypeScript's `<T = T>`, in
 % such a macro, reads so).
-up(N, N) :- sides(N, _, _).
+up(N, N) :- same(N, _, _).
 up(N, P) :- up(N, C), fortran:parent(C, P, _, _).
 in_macro(N) :- up(N, C), fortran:node(C, "template_argument_list", _, _, _).
 in_macro(N) :-
@@ -41,17 +52,6 @@ in_macro(N) :-
   fortran:parent(F, C, "declarator", _),
   fortran:text(F, Name),
   matchesRegex(Name, "^[A-Z][A-Z0-9_]+$").
-operator(B, Op) :- fortran:parent(O, B, "operator", _), fortran:text(O, Op).
-operator(B, Op) :- fortran:parent(O, B, "op", _), fortran:text(O, Op).
-operator(B, Op) :- fortran:parent(_, B, "lhs", _), fortran:parent(O, B, "", 1), fortran:text(O, Op).
-same(B, X, Op) :-
-  sides(B, X, Y),
-  fortran:shape(X, Shape),
-  fortran:shape(Y, Shape),
-  operator(B, Op),
-  fixed(Op),
-  fortran:node(B, Kind, _, _, _),
-  !matchesRegex(Kind, "assign|let|binding|declaration|definition|match_expr").
 bare(X) :- fortran:node(X, Kind, _, _, 0), matchesRegex(Kind, "identifier|name|variable").
 within_side(X, X) :- same(_, X, _).
 within_side(X, C) :- within_side(X, P), fortran:parent(C, P, _, _).

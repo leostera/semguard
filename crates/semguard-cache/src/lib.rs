@@ -24,7 +24,7 @@ pub mod walk;
 
 pub use digest::Digest;
 pub use dir::CacheDir;
-pub use files::{FileCache, Found, Loaded, extractor_key};
+pub use files::{FileCache, Found, Inspected, Loaded, extractor_key};
 pub use home::{
     Home, ServerMode, color_allowed, github_step_summary, in_ci, rust_analyzer_from_env,
 };

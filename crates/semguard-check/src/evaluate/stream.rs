@@ -1,6 +1,6 @@
 //! Publish diagnostics that don't depend on what the rest of a check finds.
 
-use semguard_cache::Inputs;
+use semguard_cache::{FileCache, Inputs};
 use std::path::Path;
 
 use super::{Status, Violation, sort, suppress};
@@ -23,11 +23,12 @@ impl<'a> Stream<'a> {
         rules: &[&'a Rule],
         root: &'a Path,
         inputs: &'a Inputs,
+        cache: Option<&'a FileCache>,
     ) -> Self {
         Self {
             emit,
             defer,
-            suppress: suppress::Filter::new(rules, root, inputs),
+            suppress: suppress::Filter::new(rules, root, inputs).with_cache(cache),
         }
     }
 

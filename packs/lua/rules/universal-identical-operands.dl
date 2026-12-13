@@ -22,10 +22,21 @@ nan_check("/="). nan_check("<>"). nan_check(".eq."). nan_check(".ne.").
 sides(B, X, Y) :- lua:parent(X, B, "left", _), lua:parent(Y, B, "right", _), written(X), written(Y).
 sides(B, X, Y) :- lua:parent(X, B, "lhs", _), lua:parent(Y, B, "rhs", _), written(X), written(Y).
 written(X) :- lua:node(X, K, _, _, _), matchesRegex(K, "[a-zA-Z]").
+operator(B, Op) :- lua:parent(O, B, "operator", _), lua:text(O, Op).
+operator(B, Op) :- lua:parent(O, B, "op", _), lua:text(O, Op).
+operator(B, Op) :- lua:parent(_, B, "lhs", _), lua:parent(O, B, "", 1), lua:text(O, Op).
+same(B, X, Op) :-
+  sides(B, X, Y),
+  lua:shape(X, Shape),
+  lua:shape(Y, Shape),
+  operator(B, Op),
+  fixed(Op),
+  lua:node(B, Kind, _, _, _),
+  !matchesRegex(Kind, "assign|let|binding|declaration|definition|match_expr").
 % Code in a macro's arguments (`JSG_TS_OVERRIDE(type T = T)`), which needn't be read as written,
 % and in a template's arguments, where an assignment isn't C++ (TypeScript's `<T = T>`, in
 % such a macro, reads so).
-up(N, N) :- sides(N, _, _).
+up(N, N) :- same(N, _, _).
 up(N, P) :- up(N, C), lua:parent(C, P, _, _).
 in_macro(N) :- up(N, C), lua:node(C, "template_argument_list", _, _, _).
 in_macro(N) :-
@@ -41,17 +52,6 @@ in_macro(N) :-
   lua:parent(F, C, "declarator", _),
   lua:text(F, Name),
   matchesRegex(Name, "^[A-Z][A-Z0-9_]+$").
-operator(B, Op) :- lua:parent(O, B, "operator", _), lua:text(O, Op).
-operator(B, Op) :- lua:parent(O, B, "op", _), lua:text(O, Op).
-operator(B, Op) :- lua:parent(_, B, "lhs", _), lua:parent(O, B, "", 1), lua:text(O, Op).
-same(B, X, Op) :-
-  sides(B, X, Y),
-  lua:shape(X, Shape),
-  lua:shape(Y, Shape),
-  operator(B, Op),
-  fixed(Op),
-  lua:node(B, Kind, _, _, _),
-  !matchesRegex(Kind, "assign|let|binding|declaration|definition|match_expr").
 bare(X) :- lua:node(X, Kind, _, _, 0), matchesRegex(Kind, "identifier|name|variable").
 within_side(X, X) :- same(_, X, _).
 within_side(X, C) :- within_side(X, P), lua:parent(C, P, _, _).

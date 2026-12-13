@@ -13,7 +13,12 @@
 
 use std::marker::PhantomData;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+
+/// Files at or above this byte size serialize their AST parsing/summarization so parallel
+/// workers never hold multiple multi-megabyte parse trees in memory simultaneously.
+const GIANT_FILE_BYTES: usize = 4 * 1024 * 1024;
+static GIANT_PARSE_GATE: Mutex<()> = Mutex::new(());
 
 use rayon::prelude::*;
 use semguard_cache::{Digest, FileCache, Found, Inputs};
@@ -169,49 +174,120 @@ pub fn load_walked<F: Frontend>(
     load_layout::<F>(layout, cache, inputs)
 }
 
+/// Maximum files whose parsed AST trees are held in memory at once during streaming load.
+const CHUNK_SIZE: usize = 256;
+
+/// Like [`load_walked`], but streams files in bounded chunks, invoking `on_chunk` while each
+/// chunk's parsed ASTs are still hot in memory and dropping all parsed trees before the next
+/// chunk starts. Keeps peak memory bounded even on 60k+ file codebases like the Linux kernel.
+///
+/// # Errors
+/// Returns any error returned by `on_chunk`.
+pub fn load_walked_streaming<F: Frontend, E>(
+    root: &Path,
+    walked: &[semguard_cache::walk::Walked],
+    cache: &FileCache,
+    inputs: &Inputs,
+    mut on_chunk: impl FnMut(&[Source<F>]) -> Result<(), E>,
+) -> Result<Project<F>, E> {
+    let layout = layout::from_walked::<F>(root, walked, inputs);
+    let parses = cache.shared::<parses::Parses<F::Parsed>>(&format!("{}.parses", F::NAME));
+    let mut files = FileStats::default();
+    let mut sources = Vec::with_capacity(layout.files.len());
+    let mut iter = layout.files.into_iter();
+    loop {
+        let batch: Vec<layout::SourceFile> = iter.by_ref().take(CHUNK_SIZE).collect();
+        if batch.is_empty() {
+            break;
+        }
+        let loaded: Vec<(Source<F>, Found)> = batch
+            .into_par_iter()
+            .filter_map(|file| load_one::<F>(file, cache, inputs, parses.as_deref()))
+            .collect();
+        let mut chunk = Vec::with_capacity(loaded.len());
+        for (source, found) in loaded {
+            match found {
+                Found::ByStat => files.by_stat += 1,
+                Found::ByContent => files.by_content += 1,
+                Found::Computed => files.computed += 1,
+            }
+            chunk.push(source);
+        }
+        on_chunk(&chunk)?;
+        for mut source in chunk {
+            // Drop ephemeral parsed trees before loading the next chunk.
+            source.parsed = None;
+            sources.push(source);
+        }
+    }
+    Ok(Project {
+        units: layout.units,
+        sources,
+        files,
+    })
+}
+
+/// Lists `F`'s files from a shared repository walk without loading summaries or parsing.
+#[must_use]
+pub fn walked_files<F: Frontend>(
+    root: &Path,
+    walked: &[semguard_cache::walk::Walked],
+    inputs: &Inputs,
+) -> Vec<layout::SourceFile> {
+    layout::from_walked::<F>(root, walked, inputs).files
+}
+
+fn load_one<F: Frontend>(
+    file: layout::SourceFile,
+    cache: &FileCache,
+    inputs: &Inputs,
+    parses: Option<&parses::Parses<F::Parsed>>,
+) -> Option<(Source<F>, Found)> {
+    let name: Arc<str> = file.name.into();
+    let mut tree: Option<Arc<F::Parsed>> = None;
+    let loaded = cache
+        .load(&name, &file.path, inputs, |bytes| {
+            let _giant = (bytes.len() >= GIANT_FILE_BYTES).then(|| {
+                GIANT_PARSE_GATE
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+            });
+            let text = String::from_utf8_lossy(bytes);
+            match parses {
+                Some(parses) if cache.last_saw(&name) => {
+                    let (summary, p) = parses.summarize::<F>(&name, &text);
+                    tree = p;
+                    summary
+                }
+                _ => {
+                    let Summarized { summary, parsed: p } = F::summarize_with_parsed(&text);
+                    tree = p.map(Arc::new);
+                    summary
+                }
+            }
+        })
+        .ok()?;
+    let source = Source {
+        name,
+        digest: loaded.digest,
+        summary: loaded.value,
+        parsed: tree,
+        unit: file.unit,
+        frontend: PhantomData,
+    };
+    Some((source, loaded.found))
+}
+
 fn load_layout<F: Frontend>(
     layout: layout::Layout,
     cache: &FileCache,
     inputs: &Inputs,
 ) -> Project<F> {
-    // In a process that checks this worktree again (`semguard server`), what was kept of the
-    // files summarized after an edit: a file edited again is summarized from it, as an
-    // agent edits the same few files turn after turn. A file the last check didn't see
-    // (each one, in a first check) is summarized from nothing, and nothing of it is kept.
     let parses = cache.shared::<parses::Parses<F::Parsed>>(&format!("{}.parses", F::NAME));
     let loaded: Vec<(Source<F>, Found)> = layout
         .files
         .into_par_iter()
-        .filter_map(|file| {
-            let name: Arc<str> = file.name.into();
-            let mut tree: Option<Arc<F::Parsed>> = None;
-            let loaded = cache
-                .load(&name, &file.path, inputs, |bytes| {
-                    let text = String::from_utf8_lossy(bytes);
-                    match &parses {
-                        Some(parses) if cache.last_saw(&name) => {
-                            let (summary, p) = parses.summarize::<F>(&name, &text);
-                            tree = p;
-                            summary
-                        }
-                        _ => {
-                            let Summarized { summary, parsed: p } = F::summarize_with_parsed(&text);
-                            tree = p.map(Arc::new);
-                            summary
-                        }
-                    }
-                })
-                .ok()?;
-            let source = Source {
-                name,
-                digest: loaded.digest,
-                summary: loaded.value,
-                parsed: tree,
-                unit: file.unit,
-                frontend: PhantomData,
-            };
-            Some((source, loaded.found))
-        })
+        .filter_map(|file| load_one::<F>(file, cache, inputs, parses.as_deref()))
         .collect();
     let mut files = FileStats::default();
     let sources = loaded
