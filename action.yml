@@ -28,6 +28,11 @@ inputs:
   args:
     description: More arguments to `semguard check`, such as `--root crates/app`.
     default: ""
+  sarif:
+    description: >-
+      Write a SARIF 2.1.0 report to this path (for `github/codeql-action/upload-sarif`),
+      in addition to pull-request annotations.
+    default: ""
   working-directory:
     description: Where to run the check.
     default: "."
@@ -80,6 +85,7 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         SEMGUARD_ARGS: ${{ inputs.args }}
+        SEMGUARD_SARIF: ${{ inputs.sarif }}
       run: |
         status=0
         "$GITHUB_ACTION_PATH/scripts/check.sh" || status=$?

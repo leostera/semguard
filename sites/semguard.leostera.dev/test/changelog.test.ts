@@ -12,9 +12,11 @@ test('/changelog renders the release index newest-first and links every post', a
     expect(html).toContain(`href="/changelog/${post.slug}"`);
     expect(html).toContain(post.title);
   }
+  const v10Pos = html.indexOf('href="/changelog/v0.10"');
   const v09Pos = html.indexOf('href="/changelog/v0.9"');
   const v08Pos = html.indexOf('href="/changelog/v0.8"');
-  expect(v09Pos).toBeGreaterThan(-1);
+  expect(v10Pos).toBeGreaterThan(-1);
+  expect(v09Pos).toBeGreaterThan(v10Pos);
   expect(v08Pos).toBeGreaterThan(v09Pos);
 });
 
@@ -32,14 +34,22 @@ test('/changelog/:slug renders each release post with install command, TOC, and 
     expect(html).not.toMatch(/\sonclick=|\sstyle="/);
   }
 
+  const v10 = await handle(new Request('https://x/changelog/v0.10'))!.text();
+  expect(v10).toContain('upload-sarif@v3');
+  expect(v10).toContain('href="/changelog/v0.9"');
+
   const v09 = await handle(new Request('https://x/changelog/v0.9'))!.text();
   expect(v09).toContain('Linux kernel v6.14');
+  expect(v09).toContain('href="/changelog/v0.10"');
   expect(v09).toContain('href="/changelog/v0.8"');
 });
 
 test('/changelog canonicalizes trailing slashes and full semver aliases via 301', () => {
   const cases: readonly (readonly [string, string])[] = [
     ['/changelog/', '/changelog'],
+    ['/changelog/v0.10/', '/changelog/v0.10'],
+    ['/changelog/v0.10.0', '/changelog/v0.10'],
+    ['/changelog/0.10', '/changelog/v0.10'],
     ['/changelog/v0.9/', '/changelog/v0.9'],
     ['/changelog/v0.9.0', '/changelog/v0.9'],
     ['/changelog/0.9', '/changelog/v0.9'],

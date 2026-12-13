@@ -122,7 +122,27 @@ fail it:
 
 ```yaml
 - uses: actions/checkout@v5
-- uses: leostera/semguard@v0.9
+- uses: leostera/semguard@v0.10
+```
+
+To publish findings to the GitHub **Security → Code scanning** tab as
+SARIF 2.1.0, pass `sarif:` and upload the file (or run
+`semguard check --format sarif > semguard.sarif` in any CI):
+
+```yaml
+permissions:
+  contents: read
+  security-events: write
+
+steps:
+  - uses: actions/checkout@v5
+  - uses: leostera/semguard@v0.10
+    with:
+      sarif: semguard.sarif
+  - if: always()
+    uses: github/codeql-action/upload-sarif@v3
+    with:
+      sarif_file: semguard.sarif
 ```
 
 semguard reads the project as it is, so install its dependencies in a step

@@ -607,3 +607,77 @@ fn inline_ignore_default_and_per_rule_overrides_apply_to_pack_rules() {
         "{report}"
     );
 }
+
+#[test]
+fn check_format_sarif_emits_sarif_2_1_0_and_honors_baseline() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(root, "package.json", "{}\n");
+    write(
+        root,
+        "semguard.toml",
+        "[rules]\npacks = [\"typescript\"]\ndeny = [\"typescript/no-debugger\"]\n",
+    );
+    write(
+        root,
+        "src/app.ts",
+        "export function run() {\n  debugger;\n}\n",
+    );
+
+    let out = semguard(root, home.path(), &["check", "--format", "sarif"]);
+    assert_eq!(out.status.code(), Some(1));
+    let log = json(&out);
+    assert_eq!(log["version"], "2.1.0");
+    assert_eq!(
+        log["$schema"],
+        "https://json.schemastore.org/sarif-2.1.0.json"
+    );
+    let run = &log["runs"][0];
+    assert_eq!(run["tool"]["driver"]["name"], "semguard");
+    let rules = run["tool"]["driver"]["rules"].as_array().unwrap();
+    assert!(
+        rules.iter().any(|r| r["id"] == "typescript/no-debugger"),
+        "{log}"
+    );
+    let results = run["results"].as_array().unwrap();
+    let dbg = results
+        .iter()
+        .find(|r| r["ruleId"] == "typescript/no-debugger")
+        .expect("expected typescript/no-debugger SARIF result");
+    assert_eq!(dbg["level"], "error");
+    assert_eq!(
+        dbg["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+        "src/app.ts"
+    );
+    assert_eq!(
+        dbg["locations"][0]["physicalLocation"]["region"]["startLine"],
+        2
+    );
+    assert_eq!(
+        dbg["locations"][0]["physicalLocation"]["region"]["startColumn"],
+        3
+    );
+    assert_eq!(
+        dbg["locations"][0]["physicalLocation"]["region"]["snippet"]["text"],
+        "debugger;"
+    );
+    assert!(
+        dbg["partialFingerprints"]["semguard/v1"]
+            .as_str()
+            .is_some_and(|fp| !fp.is_empty()),
+        "{dbg}"
+    );
+
+    // Baselining silences existing violations from SARIF results and returns exit 0.
+    let base = semguard(root, home.path(), &["baseline"]);
+    assert_eq!(base.status.code(), Some(0));
+    let clean = semguard(root, home.path(), &["check", "--format", "sarif"]);
+    assert_eq!(clean.status.code(), Some(0));
+    let clean_log = json(&clean);
+    assert_eq!(
+        clean_log["runs"][0]["results"].as_array().unwrap().len(),
+        0,
+        "{clean_log}"
+    );
+}

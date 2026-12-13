@@ -1,8 +1,10 @@
 //! A report, answers and facts, for people and for programs.
 
 mod human;
+mod sarif;
 
 pub use human::{Detail, Human, violation};
+pub use sarif::write as write_sarif;
 
 use std::fmt::Write as _;
 use std::time::Duration;

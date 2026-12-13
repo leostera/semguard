@@ -11,7 +11,7 @@ export type PostBlock =
   | { readonly kind: 'bullets'; readonly items: readonly string[] }
   | {
       readonly kind: 'code';
-      readonly lang: 'datalog' | 'toml' | 'ts' | 'rust' | 'terminal';
+      readonly lang: 'datalog' | 'toml' | 'yaml' | 'ts' | 'rust' | 'terminal';
       readonly caption?: string;
       readonly code: string;
     }

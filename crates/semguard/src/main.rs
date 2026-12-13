@@ -122,6 +122,8 @@ enum CheckFormat {
     /// GitHub Actions annotations, on the lines of a pull request's diff, and a job
     /// summary when `GITHUB_STEP_SUMMARY` is set.
     Github,
+    /// SARIF 2.1.0 JSON, for GitHub Code Scanning, GitLab SAST, and IDE SARIF viewers.
+    Sarif,
 }
 
 fn main() -> ExitCode {
@@ -225,6 +227,13 @@ fn check(
                     .open(path)?;
                 summary.write_all(render::github_summary(&report).as_bytes())?;
             }
+            Ok(exit_code(report.passed()))
+        }
+        CheckFormat::Sarif => {
+            let (report, _) = checked(root, cache, place)?;
+            let mut out = Vec::new();
+            render::write_sarif(&mut out, &report)?;
+            std::io::stdout().lock().write_all(&out)?;
             Ok(exit_code(report.passed()))
         }
     }

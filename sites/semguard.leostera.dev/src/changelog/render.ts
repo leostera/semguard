@@ -29,7 +29,7 @@ export function inline(text: string): string {
   return formatted.replace(/\u0000SLOT(\d+)\u0000/g, (_m, idx: string) => slots[Number(idx)] ?? '');
 }
 
-function paintCode(code: string, lang: 'datalog' | 'toml' | 'ts' | 'rust' | 'terminal'): string {
+function paintCode(code: string, lang: 'datalog' | 'toml' | 'yaml' | 'ts' | 'rust' | 'terminal'): string {
   const lines = code.split('\n');
   if (lang === 'terminal') {
     return lines
@@ -62,11 +62,16 @@ function paintCode(code: string, lang: 'datalog' | 'toml' | 'ts' | 'rust' | 'ter
       })
       .join('\n');
   }
-  if (lang === 'toml') {
+  if (lang === 'toml' || lang === 'yaml') {
     return lines
       .map((line) => {
         if (line.trimStart().startsWith('#')) return `<span class="cl-tok-dim">${esc(line)}</span>`;
-        if (line.trimStart().startsWith('[')) return `<span class="cl-tok-kw">${esc(line)}</span>`;
+        if (lang === 'toml' && line.trimStart().startsWith('[')) {
+          return `<span class="cl-tok-kw">${esc(line)}</span>`;
+        }
+        if (lang === 'yaml') {
+          return esc(line).replace(/^(\s*-?\s*)([A-Za-z0-9_-]+:)/, '$1<span class="cl-tok-kw">$2</span>');
+        }
         return esc(line).replace(/(&quot;[^&]*&quot;)/g, '<span class="cl-tok-str">$1</span>');
       })
       .join('\n');
