@@ -763,6 +763,16 @@ const mode: string = import.meta.env.MODE;
 </script>
 ";
 
+fn has_resolved(facts: &semguard_graph::FactSet, from: &str, spec: &str, to: &str) -> bool {
+    facts.get("ts:resolved").iter().any(|row| {
+        matches!(
+            row.as_slice(),
+            [FactValue::Str(f), FactValue::Str(s), FactValue::Str(t)]
+                if f.as_ref() == from && s.as_ref() == spec && t.as_ref() == to
+        )
+    })
+}
+
 #[test]
 fn astro_component_walks_resolves_imports_and_tracks_exact_spans() {
     let tmp = project(&[
@@ -791,13 +801,7 @@ fn astro_component_walks_resolves_imports_and_tracks_exact_spans() {
         &page_text,
     );
     assert!(
-        page_facts.get("ts:resolved").iter().any(|row| matches!(
-            row.as_slice(),
-            [FactValue::Str(from), FactValue::Str(spec), FactValue::Str(to)]
-                if from.as_ref() == "src/page.ts"
-                    && spec.as_ref() == "./Card.astro"
-                    && to.as_ref() == "src/Card.astro"
-        )),
+        has_resolved(&page_facts, "src/page.ts", "./Card.astro", "src/Card.astro"),
         "{:?}",
         page_facts.get("ts:resolved")
     );
@@ -812,13 +816,7 @@ fn astro_component_walks_resolves_imports_and_tracks_exact_spans() {
     );
     assert_eq!(facts.get("ts:parse_error").len(), 0);
     assert!(
-        facts.get("ts:resolved").iter().any(|row| matches!(
-            row.as_slice(),
-            [FactValue::Str(from), FactValue::Str(spec), FactValue::Str(to)]
-                if from.as_ref() == "src/Card.astro"
-                    && spec.as_ref() == "./util"
-                    && to.as_ref() == "src/util.ts"
-        )),
+        has_resolved(&facts, "src/Card.astro", "./util", "src/util.ts"),
         "{:?}",
         facts.get("ts:resolved")
     );
