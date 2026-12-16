@@ -343,9 +343,7 @@ fn rust_analyzer_tells_them_apart_too() {
     assert_eq!(lines(&json(&output)), [14]);
 }
 
-// ---------------------------------------------------------------------------
-// TypeScript `ts:method_target` (RFD0026)
-// ---------------------------------------------------------------------------
+// TypeScript `ts:method_target` (RFD0026).
 
 const TS_APP: &str = "\
 export class Store {

@@ -766,9 +766,15 @@ const mode: string = import.meta.env.MODE;
 #[test]
 fn astro_component_walks_resolves_imports_and_tracks_exact_spans() {
     let tmp = project(&[
-        ("src/util.ts", "export function greet(x: string) { return x; }\n"),
+        (
+            "src/util.ts",
+            "export function greet(x: string) { return x; }\n",
+        ),
         ("src/Card.astro", ASTRO_CARD),
-        ("src/page.ts", "import Card from './Card.astro';\nexport { Card };\n"),
+        (
+            "src/page.ts",
+            "import Card from './Card.astro';\nexport { Card };\n",
+        ),
     ]);
     let walked = semguard_lang_ts::walk(tmp.path(), &|_| false, &semguard_cache::Inputs::new());
     assert!(
@@ -821,10 +827,16 @@ fn astro_component_walks_resolves_imports_and_tracks_exact_spans() {
         .get("ts:expr")
         .iter()
         .filter_map(|row| match row.as_slice() {
-            [_, _, FactValue::Str(kind), FactValue::Str(name), FactValue::Str(file), FactValue::Int(line)]
-                if kind.as_ref() == "member"
-                    && name.as_ref() == "MODE"
-                    && file.as_ref() == "src/Card.astro" =>
+            [
+                _,
+                _,
+                FactValue::Str(kind),
+                FactValue::Str(name),
+                FactValue::Str(file),
+                FactValue::Int(line),
+            ] if kind.as_ref() == "member"
+                && name.as_ref() == "MODE"
+                && file.as_ref() == "src/Card.astro" =>
             {
                 Some(*line)
             }
@@ -837,18 +849,27 @@ fn astro_component_walks_resolves_imports_and_tracks_exact_spans() {
         .get("ts:expr")
         .iter()
         .find_map(|row| match row.as_slice() {
-            [FactValue::Str(id), _, FactValue::Str(kind), FactValue::Str(name), _, FactValue::Int(11)]
-                if kind.as_ref() == "member" && name.as_ref() == "MODE" =>
-            {
-                facts.get("ts:source_span").iter().find_map(|s| match s.as_slice() {
-                    [FactValue::Str(k), FactValue::Str(sid), FactValue::Int(start), FactValue::Int(end)]
-                        if k.as_ref() == "ts:expr" && sid == id =>
-                    {
+            [
+                FactValue::Str(id),
+                _,
+                FactValue::Str(kind),
+                FactValue::Str(name),
+                _,
+                FactValue::Int(11),
+            ] if kind.as_ref() == "member" && name.as_ref() == "MODE" => facts
+                .get("ts:source_span")
+                .iter()
+                .find_map(|s| match s.as_slice() {
+                    [
+                        FactValue::Str(k),
+                        FactValue::Str(sid),
+                        FactValue::Int(start),
+                        FactValue::Int(end),
+                    ] if k.as_ref() == "ts:expr" && sid == id => {
                         Some(usize::try_from(*start).unwrap()..usize::try_from(*end).unwrap())
                     }
                     _ => None,
-                })
-            }
+                }),
             _ => None,
         })
         .unwrap();
@@ -858,7 +879,10 @@ fn astro_component_walks_resolves_imports_and_tracks_exact_spans() {
 #[test]
 fn astro_component_separates_script_scopes_and_emits_astro_script() {
     let tmp = project(&[
-        ("src/util.ts", "export function greet(x: string) { return x; }\n"),
+        (
+            "src/util.ts",
+            "export function greet(x: string) { return x; }\n",
+        ),
         ("src/Card.astro", ASTRO_CARD),
     ]);
     let imports = Imports::new(tmp.path());
@@ -875,11 +899,14 @@ fn astro_component_separates_script_scopes_and_emits_astro_script() {
         .get("ts:binding")
         .iter()
         .filter_map(|row| match row.as_slice() {
-            [FactValue::Str(id), _, _, FactValue::Str(name), _, FactValue::Int(line)]
-                if name.as_ref() == "mode" =>
-            {
-                Some((id.to_string(), *line))
-            }
+            [
+                FactValue::Str(id),
+                _,
+                _,
+                FactValue::Str(name),
+                _,
+                FactValue::Int(line),
+            ] if name.as_ref() == "mode" => Some((id.to_string(), *line)),
             _ => None,
         })
         .collect();
@@ -898,11 +925,12 @@ fn astro_component_separates_script_scopes_and_emits_astro_script() {
         .get("astro:script")
         .iter()
         .filter_map(|row| match row.as_slice() {
-            [FactValue::Str(file), FactValue::Str(kind), FactValue::Int(start), FactValue::Int(end)]
-                if file.as_ref() == "src/Card.astro" =>
-            {
-                Some((kind.to_string(), *start, *end))
-            }
+            [
+                FactValue::Str(file),
+                FactValue::Str(kind),
+                FactValue::Int(start),
+                FactValue::Int(end),
+            ] if file.as_ref() == "src/Card.astro" => Some((kind.to_string(), *start, *end)),
             _ => None,
         })
         .collect();

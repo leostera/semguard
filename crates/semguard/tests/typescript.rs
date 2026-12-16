@@ -537,9 +537,8 @@ fn astro_components_extract_frontmatter_and_scripts() {
         "expected .astro -> .astro import: {rows}"
     );
     assert!(
-        arr.iter().any(|r| {
-            r["File"] == "src/pages/index.astro" && r["Target"] == "src/lib/data.ts"
-        }),
+        arr.iter()
+            .any(|r| { r["File"] == "src/pages/index.astro" && r["Target"] == "src/lib/data.ts" }),
         "expected .astro -> .ts import: {rows}"
     );
 }

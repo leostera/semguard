@@ -52,7 +52,11 @@ impl ServerMode {
 /// on `PATH`.
 #[must_use]
 pub fn rust_analyzer_from_env() -> Option<PathBuf> {
-    tool_from_env("SEMGUARD_RUST_ANALYZER", "rust-analyzer", &["rust-analyzer.exe"])
+    tool_from_env(
+        "SEMGUARD_RUST_ANALYZER",
+        "rust-analyzer",
+        &["rust-analyzer.exe"],
+    )
 }
 
 /// The `scip-typescript` to run for TypeScript type facts: `SEMGUARD_SCIP_TYPESCRIPT`,
