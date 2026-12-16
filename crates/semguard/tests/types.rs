@@ -342,3 +342,288 @@ fn rust_analyzer_tells_them_apart_too() {
     let output = check(project.path(), home.path(), &rust_analyzer);
     assert_eq!(lines(&json(&output)), [14]);
 }
+
+// ---------------------------------------------------------------------------
+// TypeScript `ts:method_target` (RFD0026)
+// ---------------------------------------------------------------------------
+
+const TS_APP: &str = "\
+export class Store {
+  execute() {}
+}
+
+export class Log {
+  execute() {}
+}
+
+export function run(store: Store, log: Log, items: number[]) {
+  store.execute();
+  log.execute();
+  return items.map((x) => x + 1);
+}
+";
+
+fn ts_typed() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(root, "package.json", "{ \"name\": \"ts-demo\" }\n");
+    write(
+        root,
+        "tsconfig.json",
+        "{ \"compilerOptions\": { \"strict\": true } }\n",
+    );
+    write(root, "src/app.ts", TS_APP);
+    write(
+        root,
+        ".semguard/rules/store.dl",
+        "% Only `store` executes.\n\
+         ts:method_target(From, \"src/app.ts#Store.execute\", File, Line), !within(From, \"src/store.ts\")\n",
+    );
+    tmp
+}
+
+/// What `scip-typescript index` writes for [`TS_APP`].
+fn ts_index() -> Vec<u8> {
+    let occ = |line: i32, column: i32, len: i32, symbol: &str, definition: bool| {
+        let mut o = Occurrence::new();
+        o.range = vec![line - 1, column, column + len];
+        symbol.clone_into(&mut o.symbol);
+        if definition {
+            o.symbol_roles = SymbolRole::Definition as i32;
+        }
+        o
+    };
+    let mut doc = Document::new();
+    "src/app.ts".clone_into(&mut doc.relative_path);
+    doc.occurrences = vec![
+        occ(
+            2,
+            2,
+            7,
+            "scip-typescript npm ts-demo 1.0.0 src/`app.ts`/Store#execute().",
+            true,
+        ),
+        occ(
+            6,
+            2,
+            7,
+            "scip-typescript npm ts-demo 1.0.0 src/`app.ts`/Log#execute().",
+            true,
+        ),
+        occ(
+            10,
+            8,
+            7,
+            "scip-typescript npm ts-demo 1.0.0 src/`app.ts`/Store#execute().",
+            false,
+        ),
+        occ(
+            11,
+            6,
+            7,
+            "scip-typescript npm ts-demo 1.0.0 src/`app.ts`/Log#execute().",
+            false,
+        ),
+        occ(
+            12,
+            15,
+            3,
+            "scip-typescript npm typescript 5.7.3 lib/`lib.es5.d.ts`/Array#map().",
+            false,
+        ),
+    ];
+    let mut index = Index::new();
+    index.documents.push(doc);
+    index.write_to_bytes().unwrap()
+}
+
+struct FakeScipTs {
+    dir: tempfile::TempDir,
+}
+
+impl FakeScipTs {
+    fn new(status: u8, stderr: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("index.scip"), ts_index()).unwrap();
+        // `scip-typescript index --output <path> [--pnpm-workspaces | --yarn-workspaces]`
+        let script = format!(
+            "#!/bin/sh\n\
+             echo run >> '{dir}/runs'\n\
+             out=''\n\
+             while [ $# -gt 0 ]; do\n\
+               if [ \"$1\" = '--output' ]; then out=\"$2\"; shift 2; continue; fi\n\
+               shift\n\
+             done\n\
+             if [ -n \"$out\" ]; then cp '{dir}/index.scip' \"$out\"; fi\n\
+             echo '{stderr}' >&2\n\
+             exit {status}\n",
+            dir = dir.path().display()
+        );
+        let path = dir.path().join("scip-typescript");
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        Self { dir }
+    }
+
+    fn path(&self) -> PathBuf {
+        self.dir.path().join("scip-typescript")
+    }
+
+    fn runs(&self) -> usize {
+        fs::read_to_string(self.dir.path().join("runs")).map_or(0, |runs| runs.lines().count())
+    }
+}
+
+fn check_ts(root: &Path, home: &Path, scip_ts: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_semguard"))
+        .args([
+            "--root",
+            root.to_str().unwrap(),
+            "check",
+            "--format",
+            "json",
+        ])
+        .env("SEMGUARD_HOME", home)
+        .env("SEMGUARD_SERVER", "off")
+        .env("SEMGUARD_SCIP_TYPESCRIPT", scip_ts)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn ts_method_call_is_told_apart_by_its_receiver_s_type() {
+    let project = ts_typed();
+    let home = tempfile::tempdir().unwrap();
+    let fake = FakeScipTs::new(0, "");
+    let output = check_ts(project.path(), home.path(), &fake.path());
+    assert!(!output.status.success());
+    assert_eq!(
+        lines(&json(&output)),
+        [10],
+        "`store.execute()` breaks the rule, `log.execute()` doesn't"
+    );
+    assert_eq!(fake.runs(), 1);
+
+    // Stdlib targets are formatted as `Type#member` (e.g. `Array#map`).
+    let q = Command::new(env!("CARGO_BIN_EXE_semguard"))
+        .args([
+            "--root",
+            project.path().to_str().unwrap(),
+            "query",
+            "--format",
+            "json",
+            "ts:method_target(From, Target, File, Line)",
+        ])
+        .env("SEMGUARD_HOME", home.path())
+        .env("SEMGUARD_SERVER", "off")
+        .env("SEMGUARD_SCIP_TYPESCRIPT", fake.path())
+        .output()
+        .unwrap();
+    assert!(q.status.success(), "{q:?}");
+    let rows = json(&q);
+    let arr = rows.as_array().unwrap();
+    assert!(
+        arr.iter()
+            .any(|r| r["Target"] == "Array#map" && r["Line"] == 12),
+        "expected Array#map target: {rows}"
+    );
+    assert_eq!(fake.runs(), 1, "query reused cached ts:method_target");
+}
+
+#[test]
+fn ts_type_facts_are_cached_and_invalidated_by_source_or_tsconfig() {
+    let project = ts_typed();
+    let home = tempfile::tempdir().unwrap();
+    let fake = FakeScipTs::new(0, "");
+    check_ts(project.path(), home.path(), &fake.path());
+    check_ts(project.path(), home.path(), &fake.path());
+    assert_eq!(fake.runs(), 1, "second check reuses cached ts type facts");
+
+    // Editing rules or semguard.toml keeps ts type facts.
+    write(project.path(), "semguard.toml", "# ts demo\n");
+    check_ts(project.path(), home.path(), &fake.path());
+    assert_eq!(fake.runs(), 1, "semguard.toml does not invalidate ts types");
+
+    // Editing tsconfig.json invalidates ts type facts.
+    write(
+        project.path(),
+        "tsconfig.json",
+        "{ \"compilerOptions\": { \"strict\": false } }\n",
+    );
+    check_ts(project.path(), home.path(), &fake.path());
+    assert_eq!(fake.runs(), 2, "tsconfig.json edit re-runs scip-typescript");
+
+    // Editing source invalidates ts type facts.
+    write(
+        project.path(),
+        "src/app.ts",
+        &format!("{TS_APP}\nexport function extra() {{}}\n"),
+    );
+    let output = check_ts(project.path(), home.path(), &fake.path());
+    assert_eq!(fake.runs(), 3, "source edit re-runs scip-typescript");
+    assert_eq!(lines(&json(&output)), [10]);
+}
+
+#[test]
+fn without_scip_typescript_a_ts_method_target_rule_is_an_error() {
+    let project = ts_typed();
+    let home = tempfile::tempdir().unwrap();
+    let output = check_ts(
+        project.path(),
+        home.path(),
+        Path::new("/nonexistent/scip-typescript"),
+    );
+    assert_eq!(output.status.code(), Some(2), "an error, not a pass");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("type facts"), "{stderr}");
+
+    let failing = FakeScipTs::new(1, "no tsconfig.json found");
+    let output = check_ts(project.path(), home.path(), &failing.path());
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("no tsconfig.json found"), "{stderr}");
+}
+
+#[test]
+fn ts_rules_without_types_never_run_scip_typescript() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = tempfile::tempdir().unwrap();
+    write(root, "package.json", "{ \"name\": \"plain-ts\" }\n");
+    write(root, "src/index.ts", "export const x = 1;\n");
+    let fake = FakeScipTs::new(0, "");
+    let output = check_ts(root, home.path(), &fake.path());
+    json(&output);
+    assert_eq!(fake.runs(), 0);
+}
+
+#[test]
+fn ts_type_facts_work_through_the_server() {
+    let project = ts_typed();
+    let home = tempfile::tempdir().unwrap();
+    let fake = FakeScipTs::new(0, "");
+    let cmd = || {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_semguard"));
+        c.args([
+            "--root",
+            project.path().to_str().unwrap(),
+            "check",
+            "--format",
+            "json",
+        ])
+        .env("SEMGUARD_HOME", home.path())
+        .env("SEMGUARD_SERVER", "on")
+        .env("SEMGUARD_SCIP_TYPESCRIPT", fake.path());
+        c
+    };
+    let output = cmd().output().unwrap();
+    let stop = Command::new(env!("CARGO_BIN_EXE_semguard"))
+        .args(["server", "stop"])
+        .env("SEMGUARD_HOME", home.path())
+        .output()
+        .unwrap();
+    assert!(stop.status.success(), "{stop:?}");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(lines(&json(&output)), [10]);
+    assert_eq!(fake.runs(), 1);
+}

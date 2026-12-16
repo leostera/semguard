@@ -20,6 +20,7 @@ oxc_span = "0.160"
 oxc_syntax = "0.160"
 oxc_resolver = "11"
 rustc-hash.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 tree-sitter.workspace = true
 ignore.workspace = true

@@ -189,7 +189,7 @@ mod tests {
 ";
         let mut out = Out::new("src/Demo.vue", src);
         extract(src, true, true, &mut out);
-        let facts = out.finish();
+        let facts = out.finish().facts;
         let tags: Vec<String> = facts
             .get("vue:tag")
             .iter()
@@ -250,7 +250,7 @@ mod tests {
         let src = "<template lang=\"pug\">\ndiv.hello\n</template>\n";
         let mut out = Out::new("src/Pug.vue", src);
         extract(src, true, true, &mut out);
-        let facts = out.finish();
+        let facts = out.finish().facts;
         assert_eq!(facts.get("vue:tag").len(), 0);
         assert_eq!(facts.get("vue:node").len(), 0);
     }

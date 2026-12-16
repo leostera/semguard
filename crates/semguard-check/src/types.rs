@@ -1,29 +1,47 @@
-//! Type facts: what each method call calls (`rust:method_target`), from rust-analyzer, for
-//! the rules that read them (RFD0003, "Types").
+//! Type facts: what each method call calls (`rust:method_target` via rust-analyzer and
+//! `ts:method_target` via `scip-typescript`), for the rules that read them (RFD0003,
+//! RFD0026).
 
-use std::collections::HashMap;
-use std::path::{Component, Path};
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
 
 use semguard_cache::{CacheDir, Digest, Home, Inputs, Look, ProjectId};
 use semguard_graph::{FactSet, FactValue};
 use semguard_lang_rust::MethodCallSite;
+use semguard_lang_ts::MethodCallSite as TsMethodCallSite;
 use semguard_scip::{Call, Defined, MethodTarget, Scip, ScipError};
 
-/// The relation type facts are.
+/// The relation Rust type facts are.
 pub const RELATION: &str = "rust:method_target";
 
+/// The relation TypeScript type facts are.
+pub const TS_RELATION: &str = "ts:method_target";
+
 /// Where kept type facts are, if anywhere: the project's cache.
+#[derive(Debug, Clone, Copy)]
 pub struct Keep<'a> {
     pub home: &'a Home,
     pub project: &'a ProjectId,
 }
 
-/// The tree to index.
+/// The Rust tree to index.
+#[derive(Debug)]
 pub struct Tree<'a> {
     pub root: &'a Path,
     /// The rust-analyzer the person named (`SEMGUARD_RUST_ANALYZER`, or one on their `PATH`),
     /// if any; else rustup's for `root`.
-    pub rust_analyzer: Option<std::path::PathBuf>,
+    pub rust_analyzer: Option<PathBuf>,
+}
+
+/// The TypeScript tree to index.
+#[derive(Debug)]
+pub struct TsTree<'a> {
+    pub root: &'a Path,
+    /// The `scip-typescript` the person named (`SEMGUARD_SCIP_TYPESCRIPT`, or one on
+    /// `PATH`), if any; else `node_modules/.bin/scip-typescript` under `root`.
+    pub scip_typescript: Option<PathBuf>,
+    /// Config files already discovered while walking the tree (e.g. `tsconfig*.json`).
+    pub configs: &'a [String],
 }
 
 /// Type facts as kept: one file per tree, holding the key of what they were computed from.
@@ -42,13 +60,20 @@ const TOOL_INPUTS: &[&str] = &[
     ".cargo/config.toml",
 ];
 
-/// What each of `calls` (the method calls in `facts`) calls, in the tree at `tree`: kept from
-/// the last check of it, if that read the same sources and matched the same calls with the
-/// same rust-analyzer, else from running it. [`TOOL_INPUTS`] are read through `inputs`
-/// first, so they're part of that key and the server sees them change; semguard's own
-/// configuration and rules aren't, as rust-analyzer doesn't read them, nor the
-/// directories walked for other languages (Rust's lists them with `read_dir`, never
-/// `entries`): a file added to the root doesn't run rust-analyzer again.
+/// What `scip-typescript` reads that changes what TypeScript resolves.
+const TS_TOOL_INPUTS: &[&str] = &[
+    "package.json",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "pnpm-workspace.yaml",
+    "tsconfig.json",
+    "node_modules/typescript/package.json",
+];
+
+/// What each of `calls` (the Rust method calls in `facts`) calls, in the tree at `tree`:
+/// kept from the last check of it, if that read the same sources and matched the same
+/// calls with the same rust-analyzer, else from running it.
 ///
 /// # Errors
 /// If there is no rust-analyzer, or it fails.
@@ -64,25 +89,19 @@ pub fn method_targets(
         let _ = inputs.read(&tree.root.join(path));
     }
     let rust_analyzer = semguard_scip::rust_analyzer(tree.rust_analyzer.clone(), tree.root)?;
-    let calls = as_calls(calls);
+    let calls = as_rust_calls(calls);
     let defined = defined(facts);
-    let key = Digest::of_parts([
-        inputs
-            .fingerprint_of(|path, look| !is_semguard_s(path) && look != Look::Entries)
-            .as_ref(),
-        matched(&calls, &defined).as_ref(),
-        semguard_scip::tool_key(&rust_analyzer).as_bytes(),
-        env!("CARGO_PKG_VERSION").as_bytes(),
-    ]);
+    let key = cache_key(inputs, &calls, &defined, &rust_analyzer);
     let name = format!(
         "types/{}",
         Digest::of_bytes(tree.root.as_os_str().as_encoded_bytes())
     );
     let dir = keep.and_then(|keep| CacheDir::open(&keep.home.project_cache(keep.project)));
-    let kept = dir
+    if let Some(kept) = dir
         .as_ref()
-        .and_then(|dir| dir.read::<Kept<Vec<MethodTarget>>>(&name));
-    if let Some(kept) = kept.filter(|kept| kept.key == key) {
+        .and_then(|dir| dir.read::<Kept<Vec<MethodTarget>>>(&name))
+        .filter(|kept| kept.key == key)
+    {
         return Ok(kept.targets);
     }
     let scip = Scip::index(&rust_analyzer, tree.root)?;
@@ -94,8 +113,73 @@ pub fn method_targets(
     Ok(targets)
 }
 
-/// Adds `targets` to `facts`.
+/// What each of `calls` (the TypeScript method calls in `facts`) calls, in `tree`: kept
+/// from the last check if the same sources, `tsconfig` graph, lockfiles, and
+/// `scip-typescript` binary were used, else from running `scip-typescript index`.
+///
+/// # Errors
+/// If `scip-typescript` is not found in `SEMGUARD_SCIP_TYPESCRIPT`, `PATH`, or
+/// `node_modules/.bin/scip-typescript`, or if it fails.
+pub fn ts_method_targets(
+    tree: &TsTree<'_>,
+    facts: &FactSet,
+    calls: &[TsMethodCallSite],
+    keep: Option<Keep<'_>>,
+    inputs: &Inputs,
+) -> Result<Vec<MethodTarget>, ScipError> {
+    read_ts_tool_inputs(tree.root, tree.configs, inputs);
+    let indexer = semguard_scip::scip_typescript(tree.scip_typescript.clone(), tree.root)?;
+    let calls = as_ts_calls(calls);
+    let defined = defined(facts);
+    let key = cache_key(inputs, &calls, &defined, &indexer);
+    let name = format!(
+        "types/ts-{}",
+        Digest::of_bytes(tree.root.as_os_str().as_encoded_bytes())
+    );
+    let dir = keep.and_then(|keep| CacheDir::open(&keep.home.project_cache(keep.project)));
+    if let Some(kept) = dir
+        .as_ref()
+        .and_then(|dir| dir.read::<Kept<Vec<MethodTarget>>>(&name))
+        .filter(|kept| kept.key == key)
+    {
+        return Ok(kept.targets);
+    }
+    let scip = Scip::index_typescript(&indexer, tree.root)?;
+    let targets = semguard_scip::ts_method_targets(&scip, &calls, &defined);
+    if let Some(dir) = &dir {
+        let targets: &[MethodTarget] = &targets;
+        dir.write(&name, &Kept { key, targets });
+    }
+    Ok(targets)
+}
+
+fn cache_key(
+    inputs: &Inputs,
+    calls: &[Call],
+    defined: &HashMap<Defined, String>,
+    tool: &Path,
+) -> Digest {
+    Digest::of_parts([
+        inputs
+            .fingerprint_of(|path, look| !is_semguard_s(path) && look != Look::Entries)
+            .as_ref(),
+        matched(calls, defined).as_ref(),
+        semguard_scip::tool_key(tool).as_bytes(),
+        env!("CARGO_PKG_VERSION").as_bytes(),
+    ])
+}
+
+/// Adds Rust `targets` to `facts` under `rust:method_target`.
 pub fn insert(facts: &mut FactSet, targets: Vec<MethodTarget>) {
+    insert_into(facts, RELATION, targets);
+}
+
+/// Adds TypeScript `targets` to `facts` under `ts:method_target`.
+pub fn insert_ts(facts: &mut FactSet, targets: Vec<MethodTarget>) {
+    insert_into(facts, TS_RELATION, targets);
+}
+
+fn insert_into(facts: &mut FactSet, relation: &'static str, targets: Vec<MethodTarget>) {
     let rows = targets
         .into_iter()
         .map(|target| {
@@ -107,7 +191,135 @@ pub fn insert(facts: &mut FactSet, targets: Vec<MethodTarget>) {
             ]
         })
         .collect();
-    facts.extend_relation(RELATION, rows);
+    facts.extend_relation(relation, rows);
+}
+
+#[derive(serde::Deserialize)]
+struct TsConfigRefs {
+    extends: Option<TsConfigExtends>,
+    references: Option<Vec<TsConfigRef>>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum TsConfigExtends {
+    One(String),
+    Many(Vec<String>),
+}
+
+#[derive(serde::Deserialize)]
+struct TsConfigRef {
+    path: String,
+}
+
+fn read_ts_tool_inputs(root: &Path, configs: &[String], inputs: &Inputs) {
+    for path in TS_TOOL_INPUTS {
+        let _ = inputs.read(&root.join(path));
+    }
+    let mut queue: Vec<PathBuf> = vec![root.join("tsconfig.json")];
+    for rel in configs {
+        queue.push(root.join(rel));
+    }
+    let mut seen = HashSet::new();
+    while let Some(path) = queue.pop() {
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let Ok(bytes) = inputs.read(&path) else {
+            continue;
+        };
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            continue;
+        };
+        let stripped = strip_jsonc_comments(text);
+        let Ok(parsed) = serde_json::from_str::<TsConfigRefs>(&stripped) else {
+            continue;
+        };
+        let base_dir = path.parent().unwrap_or(root);
+        if let Some(extends) = parsed.extends {
+            let entries = match extends {
+                TsConfigExtends::One(one) => vec![one],
+                TsConfigExtends::Many(many) => many,
+            };
+            for entry in entries {
+                if let Some(resolved) = resolve_tsconfig_ref(base_dir, &entry) {
+                    queue.push(resolved);
+                }
+            }
+        }
+        if let Some(refs) = parsed.references {
+            for r in refs {
+                if let Some(resolved) = resolve_tsconfig_ref(base_dir, &r.path) {
+                    queue.push(resolved);
+                }
+            }
+        }
+    }
+}
+
+fn resolve_tsconfig_ref(base_dir: &Path, target: &str) -> Option<PathBuf> {
+    if !target.starts_with('.') {
+        return None;
+    }
+    let candidate = base_dir.join(target);
+    if candidate.extension().is_some() {
+        return Some(candidate);
+    }
+    let with_json = candidate.with_extension("json");
+    if with_json.is_file() {
+        Some(with_json)
+    } else {
+        Some(candidate.join("tsconfig.json"))
+    }
+}
+
+fn strip_jsonc_comments(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    let mut in_string = false;
+    while i < bytes.len() {
+        if in_string {
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                out.push(bytes[i] as char);
+                out.push(bytes[i + 1] as char);
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                in_string = false;
+            }
+            let Some(ch) = text[i..].chars().next() else {
+                break;
+            };
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        if bytes[i] == b'"' {
+            in_string = true;
+            out.push('"');
+            i += 1;
+        } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+        } else {
+            let Some(ch) = text[i..].chars().next() else {
+                break;
+            };
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
 }
 
 fn text(value: &FactValue) -> Option<&str> {
@@ -133,14 +345,28 @@ fn is_semguard_s(path: &Path) -> bool {
             .any(|part| part == Component::Normal(".semguard".as_ref()))
 }
 
-/// The method calls semguard found, as the index is matched against them.
-fn as_calls(sites: &[MethodCallSite]) -> Vec<Call> {
+/// The Rust method calls semguard found, as the index is matched against them.
+fn as_rust_calls(sites: &[MethodCallSite]) -> Vec<Call> {
     sites
         .iter()
         .map(|site| Call {
             from: site.from.to_string(),
             name: site.name.clone(),
             file: site.file.to_string(),
+            line: site.line,
+            column: site.column,
+        })
+        .collect()
+}
+
+/// The TypeScript method calls semguard found, as the index is matched against them.
+fn as_ts_calls(sites: &[TsMethodCallSite]) -> Vec<Call> {
+    sites
+        .iter()
+        .map(|site| Call {
+            from: site.from.clone(),
+            name: site.name.clone(),
+            file: site.file.clone(),
             line: site.line,
             column: site.column,
         })

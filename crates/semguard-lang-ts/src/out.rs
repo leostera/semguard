@@ -24,6 +24,7 @@ pub(crate) struct Out {
     strings: FxHashMap<String, Arc<str>>,
     facts: FactSet,
     deps: rustc_hash::FxHashSet<id::Lifted<String>>,
+    method_calls: Vec<crate::MethodCallSite>,
 }
 
 impl Out {
@@ -41,6 +42,7 @@ impl Out {
             strings: FxHashMap::default(),
             facts: FactSet::new(),
             deps: rustc_hash::FxHashSet::default(),
+            method_calls: Vec::new(),
         }
     }
 
@@ -73,6 +75,25 @@ impl Out {
         let offset = self.file_offset(offset);
         let index = self.lines.partition_point(|&start| start <= offset);
         u32::try_from(index).unwrap_or(u32::MAX)
+    }
+
+    /// The 0-based UTF-16 code-unit column of a byte offset in the current parsed slice,
+    /// matching TypeScript's and `scip-typescript`'s column positions even after non-ASCII.
+    pub(crate) fn utf16_column_of(&self, full_text: &str, offset: u32) -> u32 {
+        let file_offset = self.file_offset(offset);
+        let index = self.lines.partition_point(|&start| start <= file_offset);
+        let line_start = index
+            .checked_sub(1)
+            .and_then(|i| self.lines.get(i))
+            .copied()
+            .unwrap_or(0) as usize;
+        let end = (file_offset as usize).min(full_text.len());
+        let prefix = full_text.get(line_start..end).unwrap_or_default();
+        u32::try_from(prefix.encode_utf16().count()).unwrap_or(u32::MAX)
+    }
+
+    pub(crate) fn method_call(&mut self, site: crate::MethodCallSite) {
+        self.method_calls.push(site);
     }
 
     pub(crate) fn row(&mut self, relation: &'static str, tuple: Vec<FactValue>) {
@@ -140,8 +161,8 @@ impl Out {
         }
     }
 
-    /// The file's facts, each once.
-    pub(crate) fn finish(mut self) -> FactSet {
+    /// The file's facts and method call sites, each once.
+    pub(crate) fn finish(mut self) -> crate::ExtractedFile {
         let mut deps: Vec<_> = std::mem::take(&mut self.deps).into_iter().collect();
         deps.sort_unstable();
         for dep in deps {
@@ -153,6 +174,11 @@ impl Out {
             self.row("dep", tuple);
         }
         self.facts.dedup();
-        self.facts
+        self.method_calls.sort();
+        self.method_calls.dedup();
+        crate::ExtractedFile {
+            facts: self.facts,
+            method_calls: self.method_calls,
+        }
     }
 }

@@ -1,11 +1,11 @@
-//! rust-analyzer's SCIP index, as semguard facts: what each method call calls.
+//! SCIP indexes as semguard facts: what each method call calls, for Rust (`rust-analyzer
+//! scip`) and TypeScript (`scip-typescript index`).
 //!
 //! semguard resolves paths itself, but a method call's callee depends on its receiver's type,
-//! which only a type checker knows. `rust-analyzer scip` writes an index of every name in
-//! the project and what it resolves to; each method call semguard found is matched to the
-//! occurrence of its name where the call has it: its file, line and column. A callee in the project is named as semguard
-//! names it, by where it's defined; one outside it, by its path (`core::result::Result::
-//! unwrap`).
+//! which only a type checker knows. Each method call semguard found is matched to the
+//! occurrence of its name where the call has it: its file, line and column. A callee in the
+//! project is named as semguard names it, by where it's defined; one outside it, by its
+//! language's path (`core::result::Result::unwrap`, `Body#text`, `hono/Context#json`).
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -22,11 +22,15 @@ pub enum ScipError {
         "no rust-analyzer: install it (`rustup component add rust-analyzer`) or set SEMGUARD_RUST_ANALYZER"
     )]
     Missing,
+    #[error(
+        "no scip-typescript: set SEMGUARD_SCIP_TYPESCRIPT, install `scip-typescript` on PATH, or add `node_modules/.bin/scip-typescript`"
+    )]
+    MissingTs,
     #[error("running {program}: {source}")]
     Run { program: PathBuf, source: io::Error },
-    #[error("rust-analyzer scip failed: {stderr}")]
-    Failed { stderr: String },
-    #[error("reading rust-analyzer's index: {0}")]
+    #[error("{tool} failed: {stderr}")]
+    Failed { tool: &'static str, stderr: String },
+    #[error("reading SCIP index: {0}")]
     Read(String),
 }
 
@@ -58,27 +62,58 @@ pub fn rust_analyzer(configured: Option<PathBuf>, root: &Path) -> Result<PathBuf
     Ok(PathBuf::from(path))
 }
 
-/// The relation this crate's facts are: `rust:method_target(From, Target, File, Line)`.
-pub const RELATIONS: &[Relation] = &[Relation::new(
-    "rust:method_target",
-    &["From", "Target", "File", "Line"],
-    "The method `From` calls at `File:Line` is `Target` (`sqlx::query::Query::execute`), by rust-analyzer's types. Computed once per change when rust-analyzer is installed.",
-)];
+/// The `scip-typescript` binary to run: `configured` (`SEMGUARD_SCIP_TYPESCRIPT`, or one
+/// on `PATH`), else `node_modules/.bin/scip-typescript` inside `root`.
+///
+/// # Errors
+/// If none of the three locations has one.
+pub fn scip_typescript(configured: Option<PathBuf>, root: &Path) -> Result<PathBuf, ScipError> {
+    if let Some(path) = configured {
+        return Ok(path);
+    }
+    let candidates: &[&str] = if cfg!(windows) {
+        &[
+            "node_modules/.bin/scip-typescript.cmd",
+            "node_modules/.bin/scip-typescript.exe",
+        ]
+    } else {
+        &["node_modules/.bin/scip-typescript"]
+    };
+    candidates
+        .iter()
+        .map(|rel| root.join(rel))
+        .find(|path| path.is_file())
+        .ok_or(ScipError::MissingTs)
+}
 
-/// What identifies a rust-analyzer build: its path, size and modification time. Facts it
+/// The relations this crate's facts are: `rust:method_target` and `ts:method_target`.
+pub const RELATIONS: &[Relation] = &[
+    Relation::new(
+        "rust:method_target",
+        &["From", "Target", "File", "Line"],
+        "The method `From` calls at `File:Line` is `Target` (`sqlx::query::Query::execute`), by rust-analyzer's types. Computed once per change when rust-analyzer is installed.",
+    ),
+    Relation::new(
+        "ts:method_target",
+        &["From", "Target", "File", "Line"],
+        "The method `From` calls at `File:Line` is `Target` (`Body#text`, `Headers#get`, `hono/Context#json`, or a project symbol id), by TypeScript's checker via `scip-typescript`. Computed once per change when `scip-typescript` is installed.",
+    ),
+];
+
+/// What identifies an indexer binary: its path, size and modification time. Facts it
 /// produced are kept under this, so another build computes them again.
 #[must_use]
-pub fn tool_key(rust_analyzer: &Path) -> String {
-    let meta = std::fs::metadata(rust_analyzer).ok();
+pub fn tool_key(program: &Path) -> String {
+    let meta = std::fs::metadata(program).ok();
     let size = meta.as_ref().map_or(0, std::fs::Metadata::len);
     let modified = meta
         .and_then(|meta| meta.modified().ok())
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |since| since.as_nanos());
-    format!("{}:{size}:{modified}", rust_analyzer.display())
+    format!("{}:{size}:{modified}", program.display())
 }
 
-/// The project at `root`, indexed by rust-analyzer.
+/// A project indexed into SCIP.
 pub struct Scip(Index);
 
 impl Scip {
@@ -96,23 +131,40 @@ impl Scip {
             .arg(root)
             .arg("--output")
             .arg(&output_path);
-        let output = command.output().map_err(|source| ScipError::Run {
-            program: rust_analyzer.to_path_buf(),
-            source,
-        })?;
-        if !output.status.success() {
-            return Err(ScipError::Failed {
-                stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-            });
-        }
-        let bytes = std::fs::read(&output_path).map_err(|err| ScipError::Read(err.to_string()))?;
-        Self::parse(&bytes)
+        run_and_read(command, rust_analyzer, "rust-analyzer scip", &output_path)
     }
 
-    /// An index rust-analyzer wrote.
+    /// Runs `scip-typescript index` on the TypeScript project at `root`.
     ///
     /// # Errors
-    /// If it isn't one.
+    /// If `scip-typescript` can't run or fails, or its index can't be read.
+    pub fn index_typescript(scip_typescript: &Path, root: &Path) -> Result<Self, ScipError> {
+        let dir = tempfile::tempdir().map_err(|err| ScipError::Read(err.to_string()))?;
+        let output_path = dir.path().join("index.scip");
+        let mut command = Command::new(scip_typescript);
+        command
+            .arg("index")
+            .arg("--cwd")
+            .arg(root)
+            .arg("--output")
+            .arg(&output_path);
+        if root.join("pnpm-workspace.yaml").is_file() {
+            command.arg("--pnpm-workspaces");
+        } else if root.join("yarn.lock").is_file() && has_package_workspaces(root) {
+            command.arg("--yarn-workspaces");
+        }
+        run_and_read(
+            command,
+            scip_typescript,
+            "scip-typescript index",
+            &output_path,
+        )
+    }
+
+    /// Parses a serialized SCIP index.
+    ///
+    /// # Errors
+    /// If it isn't a valid SCIP protobuf.
     pub fn parse(bytes: &[u8]) -> Result<Self, ScipError> {
         Index::parse_from_bytes(bytes)
             .map(Self)
@@ -120,8 +172,33 @@ impl Scip {
     }
 }
 
-/// A method call semguard found: in `from`, of `name`, at `file` (relative to the root), `line`
-/// and `column` (in bytes from the line's start, where `name` starts).
+fn run_and_read(
+    mut command: Command,
+    program: &Path,
+    tool: &'static str,
+    output_path: &Path,
+) -> Result<Scip, ScipError> {
+    let output = command.output().map_err(|source| ScipError::Run {
+        program: program.to_path_buf(),
+        source,
+    })?;
+    if !output.status.success() {
+        return Err(ScipError::Failed {
+            tool,
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        });
+    }
+    let bytes = std::fs::read(output_path).map_err(|err| ScipError::Read(err.to_string()))?;
+    Scip::parse(&bytes)
+}
+
+fn has_package_workspaces(root: &Path) -> bool {
+    std::fs::read_to_string(root.join("package.json"))
+        .is_ok_and(|text| text.contains("\"workspaces\""))
+}
+
+/// A method call semguard found: in `from`, of `name`, at `file` (relative to the root),
+/// 1-based `line`, and 0-based `column` (bytes for Rust; UTF-16 code units for TypeScript).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Call {
     pub from: String,
@@ -151,13 +228,39 @@ pub struct Defined {
     pub name: String,
 }
 
-/// What each of `calls` calls, as far as the index says: `defined` names a callee in the
-/// project by where it's defined.
+#[derive(Clone, Copy)]
+enum Grammar {
+    Rust,
+    TypeScript,
+}
+
+/// What each Rust method call in `calls` calls, according to `scip`: `defined` names a
+/// callee in the project by where it's defined.
 #[must_use]
 pub fn method_targets<S: std::hash::BuildHasher>(
     scip: &Scip,
     calls: &[Call],
     defined: &HashMap<Defined, String, S>,
+) -> Vec<MethodTarget> {
+    match_targets(scip, calls, defined, Grammar::Rust)
+}
+
+/// What each TypeScript method call in `calls` calls, according to `scip`: `defined` names
+/// a callee in the project by where it's defined.
+#[must_use]
+pub fn ts_method_targets<S: std::hash::BuildHasher>(
+    scip: &Scip,
+    calls: &[Call],
+    defined: &HashMap<Defined, String, S>,
+) -> Vec<MethodTarget> {
+    match_targets(scip, calls, defined, Grammar::TypeScript)
+}
+
+fn match_targets<S: std::hash::BuildHasher>(
+    scip: &Scip,
+    calls: &[Call],
+    defined: &HashMap<Defined, String, S>,
+    grammar: Grammar,
 ) -> Vec<MethodTarget> {
     let definitions = definitions(&scip.0);
     let wanted: HashMap<(&str, u32, u32), &Call> = calls
@@ -166,6 +269,7 @@ pub fn method_targets<S: std::hash::BuildHasher>(
         .collect();
     let mut found = HashSet::new();
     for document in &scip.0.documents {
+        let doc_path = document.relative_path.replace('\\', "/");
         for occurrence in &document.occurrences {
             if is_definition(occurrence.symbol_roles) || occurrence.symbol.starts_with("local ") {
                 continue;
@@ -175,7 +279,7 @@ pub fn method_targets<S: std::hash::BuildHasher>(
             };
             let line = u32::try_from(line).unwrap_or(0) + 1;
             let column = u32::try_from(column).unwrap_or(u32::MAX);
-            let Some(&call) = wanted.get(&(document.relative_path.as_str(), line, column)) else {
+            let Some(&call) = wanted.get(&(doc_path.as_str(), line, column)) else {
                 continue;
             };
             let symbol = Symbol::parse(&occurrence.symbol);
@@ -187,7 +291,10 @@ pub fn method_targets<S: std::hash::BuildHasher>(
                 .get(occurrence.symbol.as_str())
                 .and_then(|at| defined.get(at))
                 .cloned()
-                .unwrap_or_else(|| symbol.path());
+                .unwrap_or_else(|| match grammar {
+                    Grammar::Rust => symbol.rust_path(),
+                    Grammar::TypeScript => symbol.ts_path(),
+                });
             found.insert(MethodTarget {
                 from: call.from.clone(),
                 target,
@@ -209,6 +316,7 @@ fn is_definition(roles: i32) -> bool {
 fn definitions(index: &Index) -> HashMap<&str, Defined> {
     let mut found = HashMap::new();
     for document in &index.documents {
+        let doc_path = document.relative_path.replace('\\', "/");
         for occurrence in &document.occurrences {
             if !is_definition(occurrence.symbol_roles) {
                 continue;
@@ -222,7 +330,7 @@ fn definitions(index: &Index) -> HashMap<&str, Defined> {
             found.insert(
                 occurrence.symbol.as_str(),
                 Defined {
-                    file: document.relative_path.clone(),
+                    file: doc_path.clone(),
                     line: u32::try_from(line).unwrap_or(0) + 1,
                     name: name.to_owned(),
                 },
@@ -232,7 +340,7 @@ fn definitions(index: &Index) -> HashMap<&str, Defined> {
     found
 }
 
-/// A SCIP symbol: `rust-analyzer cargo <package> <version> <descriptors>`.
+/// A SCIP symbol: `<scheme> <manager> <package> <version> <descriptors>`.
 #[derive(Debug, PartialEq, Eq)]
 struct Symbol<'a> {
     package: &'a str,
@@ -277,9 +385,9 @@ impl<'a> Symbol<'a> {
         }
     }
 
-    /// A path a person reads: its crate, modules, type (an impl's self type; its trait if
-    /// the self type is a type parameter) and name.
-    fn path(&self) -> String {
+    /// A Rust path a person reads: its crate, modules, type (an impl's self type; its trait
+    /// if the self type is a type parameter) and name.
+    fn rust_path(&self) -> String {
         let mut segments = vec![self.package.replace('-', "_")];
         let mut descriptors = self.descriptors.iter().peekable();
         while let Some(descriptor) = descriptors.next() {
@@ -310,6 +418,48 @@ impl<'a> Symbol<'a> {
         }
         segments.join("::")
     }
+
+    /// A TypeScript method name: `<Type>#<member>` from the last two descriptors, prefixed
+    /// with `<package>/` when outside standard/ambient type packages (`typescript`,
+    /// `@types/*`, `@cloudflare/workers-types`).
+    fn ts_path(&self) -> String {
+        let member = self.function().unwrap_or_default();
+        let before = self
+            .descriptors
+            .len()
+            .checked_sub(1)
+            .map_or_default(|end| &self.descriptors[..end]);
+        let owner = before
+            .iter()
+            .rev()
+            .find_map(|d| match *d {
+                Descriptor::Type(ty) => Some(ty),
+                _ => None,
+            })
+            .or_else(|| {
+                before.last().and_then(|d| match *d {
+                    Descriptor::Namespace(ns) => Some(ns),
+                    _ => None,
+                })
+            });
+        let base = match owner {
+            Some(owner) => format!("{owner}#{member}"),
+            None => member.to_owned(),
+        };
+        if is_ambient_ts_package(self.package) {
+            base
+        } else {
+            format!("{}/{base}", self.package)
+        }
+    }
+}
+
+fn is_ambient_ts_package(package: &str) -> bool {
+    package.is_empty()
+        || package == "."
+        || package == "typescript"
+        || package.starts_with("@types/")
+        || package == "@cloudflare/workers-types"
 }
 
 /// A type as written in a descriptor, without its generic arguments or references:
@@ -476,7 +626,7 @@ mod tests {
 
     #[test]
     fn a_symbol_reads_as_a_path() {
-        let path = |symbol: &str| Symbol::parse(symbol).path();
+        let path = |symbol: &str| Symbol::parse(symbol).rust_path();
         assert_eq!(
             path(
                 "rust-analyzer cargo core https://github.com/rust-lang/rust/library/core result/impl#[`Result<T, E>`]unwrap()."
@@ -518,6 +668,126 @@ mod tests {
         assert_eq!(
             Symbol::parse("rust-analyzer cargo semguard 0.1.0 main/Args#root.").function(),
             None
+        );
+    }
+
+    #[test]
+    fn typescript_symbols_name_stdlib_and_packages() {
+        let ts_path = |symbol: &str| Symbol::parse(symbol).ts_path();
+        assert_eq!(
+            ts_path("scip-typescript npm typescript 5.7.2 lib/`lib.dom.d.ts`/Body#text()."),
+            "Body#text"
+        );
+        assert_eq!(
+            ts_path("scip-typescript npm typescript 5.7.2 lib/`lib.dom.d.ts`/Headers#get()."),
+            "Headers#get"
+        );
+        assert_eq!(
+            ts_path(
+                "scip-typescript npm typescript 5.7.2 lib/`lib.es2015.collection.d.ts`/Map#get()."
+            ),
+            "Map#get"
+        );
+        assert_eq!(
+            ts_path(
+                "scip-typescript npm @cloudflare/workers-types 4.20250101.0 `index.d.ts`/Cache#put()."
+            ),
+            "Cache#put"
+        );
+        assert_eq!(
+            ts_path("scip-typescript npm hono 4.6.0 dist/types/`context.d.ts`/Context#json()."),
+            "hono/Context#json"
+        );
+        assert_eq!(
+            ts_path("scip-typescript npm @types/node 22.0.0 `fs.d.ts`/promises/readFile()."),
+            "promises#readFile"
+        );
+    }
+
+    #[test]
+    fn typescript_method_targets_match_definitions_and_externals() {
+        let local_sym = "scip-typescript npm demo 0.1.0 src/`store.ts`/Store#execute().";
+        let headers_get = "scip-typescript npm typescript 5.7.2 lib/`lib.dom.d.ts`/Headers#get().";
+        let map_get =
+            "scip-typescript npm typescript 5.7.2 lib/`lib.es2015.collection.d.ts`/Map#get().";
+        let hono_json = "scip-typescript npm hono 4.6.0 dist/types/`context.d.ts`/Context#json().";
+
+        let mut store_doc = Document::new();
+        "src/store.ts".clone_into(&mut store_doc.relative_path);
+        store_doc.occurrences = vec![occurrence(3, 2, local_sym, true)];
+
+        let mut app_doc = Document::new();
+        "src/app.ts".clone_into(&mut app_doc.relative_path);
+        app_doc.occurrences = vec![
+            occurrence(5, 10, headers_get, false),
+            occurrence(6, 8, map_get, false),
+            occurrence(7, 12, local_sym, false),
+            occurrence(8, 11, hono_json, false),
+        ];
+
+        let mut idx = Index::new();
+        idx.documents.push(store_doc);
+        idx.documents.push(app_doc);
+        let scip = Scip::parse(&idx.write_to_bytes().unwrap()).unwrap();
+
+        let defined: HashMap<Defined, String> = HashMap::from([(
+            Defined {
+                file: "src/store.ts".to_owned(),
+                line: 3,
+                name: "execute".to_owned(),
+            },
+            "src/store.ts#Store.execute".to_owned(),
+        )]);
+        let calls = [
+            Call {
+                from: "src/app.ts#handle".to_owned(),
+                name: "get".to_owned(),
+                file: "src/app.ts".to_owned(),
+                line: 5,
+                column: 10,
+            },
+            Call {
+                from: "src/app.ts#handle".to_owned(),
+                name: "get".to_owned(),
+                file: "src/app.ts".to_owned(),
+                line: 6,
+                column: 8,
+            },
+            Call {
+                from: "src/app.ts#handle".to_owned(),
+                name: "execute".to_owned(),
+                file: "src/app.ts".to_owned(),
+                line: 7,
+                column: 12,
+            },
+            Call {
+                from: "src/app.ts#handle".to_owned(),
+                name: "json".to_owned(),
+                file: "src/app.ts".to_owned(),
+                line: 8,
+                column: 11,
+            },
+            // Unresolved call on `any` has no occurrence in SCIP.
+            Call {
+                from: "src/app.ts#handle".to_owned(),
+                name: "get".to_owned(),
+                file: "src/app.ts".to_owned(),
+                line: 9,
+                column: 6,
+            },
+        ];
+        let found: Vec<(String, u32)> = ts_method_targets(&scip, &calls, &defined)
+            .into_iter()
+            .map(|t| (t.target, t.line))
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                ("Headers#get".to_owned(), 5),
+                ("Map#get".to_owned(), 6),
+                ("hono/Context#json".to_owned(), 8),
+                ("src/store.ts#Store.execute".to_owned(), 7),
+            ]
         );
     }
 }

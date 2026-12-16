@@ -444,3 +444,102 @@ fn vue_single_file_components_are_discovered_and_checked() {
         "{rows}"
     );
 }
+
+#[test]
+fn astro_components_extract_frontmatter_and_scripts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = tempfile::tempdir().unwrap();
+    write(root, "package.json", "{ \"name\": \"astro-demo\" }\n");
+    write(
+        root,
+        "src/lib/data.ts",
+        "export function load(): string { return 'ok'; }\n",
+    );
+    write(
+        root,
+        "src/components/Card.astro",
+        "---\n\
+         const title: string = 'card';\n\
+         ---\n\
+         <div>{title}</div>\n",
+    );
+    write(
+        root,
+        "src/pages/index.astro",
+        "---\n\
+         import Card from '../components/Card.astro';\n\
+         import { load } from '../lib/data';\n\
+         const value = load();\n\
+         debugger;\n\
+         ---\n\
+         <Card />\n\
+         <script>\n\
+           const client = 1;\n\
+           debugger;\n\
+         </script>\n\
+         <script is:inline>\n\
+           window.__boot = true;\n\
+         </script>\n",
+    );
+    write(
+        root,
+        "semguard.toml",
+        "[rules]\npacks = [\"typescript\"]\ndeny = [\"typescript/no-debugger\"]\n",
+    );
+    write(
+        root,
+        ".semguard/rules/no-inline-astro-script.dl",
+        "% Disallow inline Astro scripts.\n\
+         astro:script(File, \"inline\", Line, _)\n",
+    );
+
+    let out = semguard(root, home.path(), &["check", "--format", "json"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let report = json(&out);
+    let violations = report["violations"].as_array().unwrap();
+    let debugger_lines: Vec<u64> = violations
+        .iter()
+        .filter(|v| v["rule"] == "typescript/no-debugger" && v["file"] == "src/pages/index.astro")
+        .map(|v| v["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(
+        debugger_lines,
+        vec![5, 10],
+        "expected frontmatter (5) and client script (10) debugger violations: {report}"
+    );
+    assert!(
+        violations.iter().any(|v| {
+            v["rule"] == "no-inline-astro-script"
+                && v["file"] == "src/pages/index.astro"
+                && v["line"] == 12
+        }),
+        "missing astro:script inline violation: {report}"
+    );
+
+    let q = semguard(
+        root,
+        home.path(),
+        &[
+            "query",
+            "--format",
+            "json",
+            "ts:import(File, _, Target, _, _)",
+        ],
+    );
+    assert!(q.status.success(), "{q:?}");
+    let rows = json(&q);
+    let arr = rows.as_array().unwrap();
+    assert!(
+        arr.iter().any(|r| {
+            r["File"] == "src/pages/index.astro" && r["Target"] == "src/components/Card.astro"
+        }),
+        "expected .astro -> .astro import: {rows}"
+    );
+    assert!(
+        arr.iter().any(|r| {
+            r["File"] == "src/pages/index.astro" && r["Target"] == "src/lib/data.ts"
+        }),
+        "expected .astro -> .ts import: {rows}"
+    );
+}

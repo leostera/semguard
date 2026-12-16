@@ -16,14 +16,14 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use semguard_cache::{Digest, FileCache, Inputs, Observation, Stat};
 use semguard_graph::{FactSet, FactValue};
 use semguard_lang_rust::FileStats;
-use semguard_lang_ts::{CoreGroups, Dep, Extraction, Imports, Walk};
+use semguard_lang_ts::{CoreGroups, Dep, Extraction, Imports, MethodCallSite, Walk};
 
 use crate::evaluate::EvalError;
 use crate::files::{self, Answer, Checked, FileChecks};
 use stored::{KeptAnswers, KeptSource, KeptStamp, StoredFacts, TsState};
 
 /// Key under which a worktree's TypeScript state is kept in [`FileCache`].
-const STATE: &str = "ts-state-v2";
+const STATE: &str = "ts-state-v3";
 
 /// Bounded parallel batch size so large monorepos don't hold every file's source text or
 /// temporary `FactSet` in RAM at once.
@@ -32,9 +32,11 @@ const CHUNK_SIZE: usize = 256;
 /// Paths from the project root that `files.exclude` excludes.
 pub type Excluded<'a> = &'a (dyn Fn(&str) -> bool + Sync);
 
-/// The project's TypeScript facts (big facts only), file stats, and per-file rule answers.
+/// The project's TypeScript facts (big facts only), method call sites, file stats, and
+/// per-file rule answers.
 pub struct Extracted {
     pub facts: FactSet,
+    pub method_calls: Vec<MethodCallSite>,
     pub files: FileStats,
     pub checked: Checked,
 }
@@ -69,8 +71,10 @@ pub fn in_memory(
     };
     let mut computed = 0;
     let mut facts = FactSet::new();
+    let mut method_calls = Vec::new();
     let mut checked = Checked::default();
     let mut intern: FxHashMap<Arc<str>, Arc<str>> = FxHashMap::default();
+    let want_calls = wanted_project.is_none_or(|w| w.contains(crate::types::TS_RELATION));
     for chunk in walk.sources.chunks(CHUNK_SIZE) {
         let extracted: Vec<Done> = chunk
             .par_iter()
@@ -89,8 +93,15 @@ pub fn in_memory(
             .collect();
         computed += extracted.len();
         for file in extracted {
-            let (file, found) = file?;
-            extend_interned(&mut facts, file, &mut intern);
+            let ExtractedChecked {
+                facts: file_facts,
+                method_calls: file_calls,
+                found,
+            } = file?;
+            extend_interned(&mut facts, file_facts, &mut intern);
+            if want_calls {
+                method_calls.extend(file_calls);
+            }
             checked.add(checks, found);
         }
     }
@@ -119,6 +130,7 @@ pub fn in_memory(
     }
     Ok(Extracted {
         facts,
+        method_calls,
         files: FileStats {
             by_stat: 0,
             by_content: 0,
@@ -158,7 +170,7 @@ pub fn check_files(
                     path,
                     &text,
                 );
-                Some(res.map(|(_, found)| found))
+                Some(res.map(|extracted| extracted.found))
             })
             .collect();
         for found in found {
@@ -207,7 +219,13 @@ pub fn sync(
     Ok(assemble(&next.state, walk, &plan, checks, wanted_project))
 }
 
-type Done = Result<(FactSet, Vec<Vec<Answer>>), EvalError>;
+struct ExtractedChecked {
+    facts: FactSet,
+    method_calls: Vec<MethodCallSite>,
+    found: Vec<Vec<Answer>>,
+}
+
+type Done = Result<ExtractedChecked, EvalError>;
 
 fn extract_checked_with(
     imports: &Imports,
@@ -218,7 +236,10 @@ fn extract_checked_with(
     path: &str,
     text: &str,
 ) -> Done {
-    let mut facts = semguard_lang_ts::extract_with(imports, extraction, core, path, text);
+    let semguard_lang_ts::ExtractedFile {
+        mut facts,
+        method_calls,
+    } = semguard_lang_ts::extract_file_with(imports, extraction, core, path, text);
     let found = if checks.is_empty() {
         Vec::new()
     } else {
@@ -234,7 +255,11 @@ fn extract_checked_with(
         Some(wanted) => facts.retain(|relation| wanted.contains(relation)),
         None => facts.retain(|relation| !semguard_lang_ts::is_syntax(relation)),
     }
-    Ok((facts, found))
+    Ok(ExtractedChecked {
+        facts,
+        method_calls,
+        found,
+    })
 }
 
 fn extend_interned(
@@ -411,7 +436,11 @@ fn apply_sources(
                 let Ok(text) = inputs.read_to_string(&root.join(&file.path)) else {
                     return Ok(None);
                 };
-                let (facts, found) = extract_checked_with(
+                let ExtractedChecked {
+                    facts,
+                    method_calls,
+                    found,
+                } = extract_checked_with(
                     imports,
                     extraction,
                     CoreGroups::all(),
@@ -425,6 +454,7 @@ fn apply_sources(
                 let kept = KeptSource {
                     stamp: file.stamp,
                     facts: encoded,
+                    method_calls,
                     checked_set,
                     answers: encode_answers(&key_ids, &found),
                 };
@@ -449,7 +479,7 @@ fn apply_sources(
                 let Ok(text) = inputs.read_to_string(&root.join(&file.path)) else {
                     return Ok(None);
                 };
-                let (_, found) = extract_checked_with(
+                let ExtractedChecked { found, .. } = extract_checked_with(
                     imports,
                     extraction,
                     unchecked_core,
@@ -541,6 +571,12 @@ fn assemble(
     checks: &FileChecks<'_>,
     wanted_project: Option<&FxHashSet<String>>,
 ) -> Extracted {
+    struct DecodedChunk {
+        facts: FactSet,
+        method_calls: Vec<MethodCallSite>,
+        found: Vec<(String, Answer)>,
+    }
+
     // Fresh answers were reported as files were extracted. Only replay kept answers.
     let reported: FxHashSet<&str> = if checks.is_streaming() {
         plan.changed
@@ -562,11 +598,13 @@ fn assemble(
         })
         .collect();
     let streaming = checks.is_streaming();
-    let chunks: Vec<(FactSet, Vec<(String, Answer)>)> = walk
+    let want_calls = wanted_project.is_none_or(|w| w.contains(crate::types::TS_RELATION));
+    let chunks: Vec<DecodedChunk> = walk
         .sources
         .par_chunks(CHUNK_SIZE)
         .map(|chunk| {
             let mut local_facts = FactSet::new();
+            let mut local_calls = Vec::new();
             let mut local_found = Vec::new();
             let mut intern: FxHashMap<Arc<str>, Arc<str>> = FxHashMap::default();
             for path in chunk {
@@ -576,6 +614,9 @@ fn assemble(
                 source
                     .facts
                     .decode_wanted_into(&mut local_facts, wanted_project, &mut intern);
+                if want_calls {
+                    local_calls.extend(source.method_calls.iter().cloned());
+                }
                 for kept in &source.answers {
                     if kept.bytes.is_empty() {
                         continue;
@@ -595,14 +636,20 @@ fn assemble(
                     }
                 }
             }
-            (local_facts, local_found)
+            DecodedChunk {
+                facts: local_facts,
+                method_calls: local_calls,
+                found: local_found,
+            }
         })
         .collect();
     let mut facts = FactSet::new();
+    let mut method_calls = Vec::new();
     let mut checked = Checked::default();
-    for (chunk_facts, chunk_found) in chunks {
-        facts.extend(chunk_facts);
-        checked.found.extend(chunk_found);
+    for chunk in chunks {
+        facts.extend(chunk.facts);
+        method_calls.extend(chunk.method_calls);
+        checked.found.extend(chunk.found);
     }
     let mut intern: FxHashMap<Arc<str>, Arc<str>> = FxHashMap::default();
     state
@@ -614,6 +661,7 @@ fn assemble(
     checked.took = checks.took();
     Extracted {
         facts,
+        method_calls,
         files: plan.files,
         checked,
     }

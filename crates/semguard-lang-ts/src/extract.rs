@@ -56,7 +56,7 @@ impl ImportName {
 ///
 /// With its syntax wanted, its syntax facts too.
 pub fn extract(imports: &Imports, extraction: Extraction, path: &str, text: &str) -> FactSet {
-    extract_with(imports, extraction, CoreGroups::all(), path, text)
+    extract_file_with(imports, extraction, CoreGroups::all(), path, text).facts
 }
 
 /// Like [`extract`], extracting only the non-syntax phases named in `core` and the
@@ -68,6 +68,18 @@ pub fn extract_with(
     path: &str,
     text: &str,
 ) -> FactSet {
+    extract_file_with(imports, extraction, core, path, text).facts
+}
+
+/// Like [`extract_with`], also returning each method call's file, line and UTF-16 column
+/// for SCIP type matching.
+pub fn extract_file_with(
+    imports: &Imports,
+    extraction: Extraction,
+    core: CoreGroups,
+    path: &str,
+    text: &str,
+) -> crate::ExtractedFile {
     let mut out = Out::new(path, text);
     if core.declarations {
         out.file();
@@ -82,6 +94,54 @@ pub fn extract_with(
         || core.method_calls
         || syntax.any_script();
     let mut syntax_state = crate::syntax::State::default();
+    if crate::astro::is_astro(path) {
+        let parsed = crate::astro::parse(text);
+        for error in parsed.errors {
+            out.set_offset(0);
+            let line = out.line_of(error.offset);
+            out.row(
+                "ts:parse_error",
+                vec![out.path(), line.into(), FactValue::from(error.message)],
+            );
+        }
+        let mut script_index = 0usize;
+        for script in parsed.scripts {
+            let scope = if script.kind == crate::astro::ScriptKind::Frontmatter {
+                None
+            } else {
+                let id = format!("{path}#script:{script_index}");
+                script_index += 1;
+                Some(id)
+            };
+            if core.astro_scripts {
+                out.set_offset(0);
+                let start_line = out.line_of(script.offset);
+                let trimmed = script.text.trim_end_matches(['\r', '\n']);
+                let end_len = u32::try_from(trimmed.len().saturating_sub(1)).unwrap_or(0);
+                let end_line = out.line_of(script.offset.saturating_add(end_len));
+                let kind = out.str(script.kind.as_str());
+                out.row(
+                    "astro:script",
+                    vec![out.path(), kind, start_line.into(), end_line.into()],
+                );
+            }
+            if needs_script {
+                out.set_offset(script.offset);
+                extract_source(
+                    imports,
+                    extraction,
+                    core,
+                    text,
+                    script.text,
+                    script.source_type,
+                    scope.as_deref(),
+                    &mut out,
+                    &mut syntax_state,
+                );
+            }
+        }
+        return out.finish();
+    }
     if crate::vue::is_vue(path) {
         crate::vue_template::extract(text, core.vue_tags, syntax.vue_template, &mut out);
         if needs_script {
@@ -91,8 +151,10 @@ pub fn extract_with(
                     imports,
                     extraction,
                     core,
+                    text,
                     script.text,
                     script.source_type,
+                    None,
                     &mut out,
                     &mut syntax_state,
                 );
@@ -109,19 +171,24 @@ pub fn extract_with(
         extraction,
         core,
         text,
+        text,
         source_type,
+        None,
         &mut out,
         &mut syntax_state,
     );
     out.finish()
 }
 
+#[expect(clippy::too_many_arguments)]
 fn extract_source(
     imports: &Imports,
     extraction: Extraction,
     core: CoreGroups,
+    full_text: &str,
     text: &str,
     source_type: SourceType,
+    scope: Option<&str>,
     out: &mut Out,
     syntax_state: &mut crate::syntax::State,
 ) {
@@ -155,9 +222,11 @@ fn extract_source(
         .semantic;
     let mut file = File {
         out,
+        full_text,
         imports,
         scoping: semantic.scoping(),
         nodes: semantic.nodes(),
+        scope,
         declarations: Vec::new(),
         by_id: FxHashMap::default(),
         by_node: FxHashMap::default(),
@@ -221,9 +290,13 @@ fn parse_options() -> ParseOptions {
 /// A file being read: its semantic model and what was found so far.
 struct File<'s, 'a> {
     out: &'s mut Out,
+    full_text: &'s str,
     imports: &'s Imports,
     scoping: &'s Scoping,
     nodes: &'s AstNodes<'a>,
+    /// Optional per-block scope prefix (e.g. `src/Card.astro#script:0`) so client
+    /// `<script>` bindings stay separate from frontmatter bindings.
+    scope: Option<&'s str>,
     declarations: Vec<Declaration>,
     /// Declarations by name: an overload declares again what's declared.
     by_id: FxHashMap<String, usize>,
@@ -253,9 +326,10 @@ impl File<'_, '_> {
         parent: Option<usize>,
         span: Span,
     ) -> usize {
-        let id = match parent {
-            Some(parent) => format!("{}.{name}", self.declarations[parent].id),
-            None => id::declaration(&self.path(), name),
+        let id = match (parent, self.scope) {
+            (Some(parent), _) => format!("{}.{name}", self.declarations[parent].id),
+            (None, Some(scope)) => format!("{scope}.{name}"),
+            (None, None) => id::declaration(&self.path(), name),
         };
         if let Some(&declared) = self.by_id.get(&id) {
             self.by_node.entry(node).or_insert(declared);
@@ -698,7 +772,7 @@ impl File<'_, '_> {
         }
     }
 
-    /// Every `x.name(...)` call, by the method's name.
+    /// Every `x.name(...)` call, by the method's name, recording its UTF-16 column for SCIP.
     fn method_calls(&mut self, enclosing: &[Option<usize>]) {
         let mut found = Vec::new();
         for node in self.nodes.iter() {
@@ -712,9 +786,12 @@ impl File<'_, '_> {
                 self.enclosing_of(enclosing, node.id()),
                 member.property.name.to_string(),
                 self.line(member.property.span),
+                self.out
+                    .utf16_column_of(self.full_text, member.property.span.start),
             ));
         }
-        for (from, name, line) in found {
+        let file = self.path();
+        for (from, name, line, column) in found {
             let row = vec![
                 self.out.str(&from),
                 self.out.str(&name),
@@ -722,6 +799,13 @@ impl File<'_, '_> {
                 line.into(),
             ];
             self.out.row("ts:method_call", row);
+            self.out.method_call(crate::MethodCallSite {
+                from,
+                name,
+                file: file.clone(),
+                line,
+                column,
+            });
         }
     }
 }

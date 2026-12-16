@@ -113,6 +113,9 @@ pub struct Project {
     /// The rust-analyzer to run for type facts, if the person named one
     /// (`SEMGUARD_RUST_ANALYZER`, or one on their `PATH`): the server's is its client's.
     pub rust_analyzer: Option<PathBuf>,
+    /// The `scip-typescript` to run for TypeScript type facts, if the person named one
+    /// (`SEMGUARD_SCIP_TYPESCRIPT`, or one on their `PATH`): the server's is its client's.
+    pub scip_typescript: Option<PathBuf>,
     pub config: Config,
     /// The facts and rules every rule may use.
     pub library: Library,
@@ -313,6 +316,7 @@ impl Project {
         Ok(Self {
             root: root.to_path_buf(),
             rust_analyzer: semguard_cache::rust_analyzer_from_env(),
+            scip_typescript: semguard_cache::scip_typescript_from_env(),
             config,
             library,
             rules,
@@ -367,6 +371,7 @@ impl Project {
     fn wanted_for(&self, rules: &[&Rule]) -> Wanted<'_> {
         Wanted {
             types: reads(rules, types::RELATION),
+            ts_types: reads(rules, types::TS_RELATION),
             project_graph: rules.iter().any(|rule| rule.scope == Scope::Project),
             rust: semguard_lang_rust::Wanted::only(|relation| reads(rules, relation)),
             core: on_demand(|relation| reads(rules, relation)),
@@ -444,6 +449,7 @@ impl Project {
                 facts.extend(core_facts_of(&graph, &wanted).facts);
             });
         }
+        let mut ts_types_input = TypeScriptTypes::default();
         if languages.typescript {
             let place = Place {
                 tree,
@@ -461,6 +467,10 @@ impl Project {
             )?;
             add_files(&mut file_stats, ts.files);
             checked.extend(ts.checked);
+            ts_types_input = TypeScriptTypes {
+                method_calls: ts.method_calls,
+                configs: ts.configs,
+            };
         }
         if wanted.types {
             let keep = project
@@ -469,6 +479,14 @@ impl Project {
             let started = Instant::now();
             self.type_facts(tree, keep, &method_calls, &mut facts, inputs)?;
             stages.push("types", started.elapsed());
+        }
+        if wanted.ts_types {
+            let keep = project
+                .as_ref()
+                .map(|(home, project)| types::Keep { home, project });
+            let started = Instant::now();
+            self.ts_type_facts(tree, keep, &ts_types_input, &mut facts, inputs)?;
+            stages.push("types.ts", started.elapsed());
         }
         Ok(Analysis {
             graph,
@@ -646,6 +664,25 @@ impl Project {
         Ok(())
     }
 
+    /// Adds to `facts` the TypeScript type facts of `tree`: what its method calls call.
+    fn ts_type_facts(
+        &self,
+        tree: &Path,
+        keep: Option<types::Keep<'_>>,
+        ts: &TypeScriptTypes,
+        facts: &mut FactSet,
+        inputs: &Inputs,
+    ) -> Result<(), Error> {
+        let tree = types::TsTree {
+            root: tree,
+            scip_typescript: self.scip_typescript.clone(),
+            configs: &ts.configs,
+        };
+        let targets = types::ts_method_targets(&tree, facts, &ts.method_calls, keep, inputs)?;
+        types::insert_ts(facts, targets);
+        Ok(())
+    }
+
     /// Step 0 (RFD0024): walks `tree` once for all active walked languages (TypeScript,
     /// Swift, C#, Python, and grammars). Skips directories skipped by every active walked
     /// language; each language still filters its own `SKIPPED` dirs from the shared list.
@@ -721,6 +758,8 @@ impl Project {
         Ok(TypeScript {
             files: extracted.files,
             checked: extracted.checked,
+            method_calls: extracted.method_calls,
+            configs: walk.configs,
         })
     }
 
@@ -1019,8 +1058,10 @@ impl Project {
 
 /// What a check computes beyond each file's facts, because a rule reads it.
 struct Wanted<'r> {
-    /// Type facts, from rust-analyzer.
+    /// Rust type facts, from rust-analyzer.
     types: bool,
+    /// TypeScript type facts, from `scip-typescript`.
+    ts_types: bool,
     /// Whether any running rule reads project-scoped relations (or `semguard facts` asks for all).
     project_graph: bool,
     /// The Rust relations that are read.
@@ -1117,10 +1158,20 @@ struct Place<'a> {
     files: &'a [&'a Rule],
 }
 
-/// A tree's TypeScript: how its files were looked at, and what its files' checks found.
+/// Inputs passed from TypeScript extraction to `scip-typescript` type resolution.
+#[derive(Default)]
+struct TypeScriptTypes {
+    method_calls: Vec<semguard_lang_ts::MethodCallSite>,
+    configs: Vec<String>,
+}
+
+/// A tree's TypeScript: how its files were looked at, what its files' checks found,
+/// its method call sites (for `ts:method_target`), and its config files.
 struct TypeScript {
     files: FileStats,
     checked: Checked,
+    method_calls: Vec<semguard_lang_ts::MethodCallSite>,
+    configs: Vec<String>,
 }
 
 /// Every fact of `F`'s file at `path` (relative to the root; `full` from here), its
@@ -1173,6 +1224,10 @@ fn ts_project_wanted(rules: &[&Rule]) -> rustc_hash::FxHashSet<String> {
     }
     if wanted.contains("scc") || wanted.contains("scc_member") {
         wanted.insert("dep".to_owned());
+    }
+    if wanted.contains(types::TS_RELATION) {
+        wanted.insert("symbol".to_owned());
+        wanted.insert("defined_at".to_owned());
     }
     wanted
 }

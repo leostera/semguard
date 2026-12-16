@@ -744,3 +744,217 @@ fn template_only_vue_sfc_produces_no_parse_errors() {
         empty_facts.get("vue:tag")
     );
 }
+
+const ASTRO_CARD: &str = "\
+---
+import { greet } from './util';
+const mode: string = import.meta.env.MODE;
+---
+<p>{mode}</p>
+<!-- <script>import.meta.env.IGNORED;</script> -->
+<style>/* import.meta.env.IGNORED */</style>
+<script type=\"application/ld+json\">{\"mode\": \"ignored\"}</script>
+<script>
+  const mode = 'client';
+  console.log(import.meta.env.MODE, greet(mode));
+</script>
+<script is:inline>
+  window.banner = true;
+</script>
+";
+
+#[test]
+fn astro_component_walks_resolves_imports_and_tracks_exact_spans() {
+    let tmp = project(&[
+        ("src/util.ts", "export function greet(x: string) { return x; }\n"),
+        ("src/Card.astro", ASTRO_CARD),
+        ("src/page.ts", "import Card from './Card.astro';\nexport { Card };\n"),
+    ]);
+    let walked = semguard_lang_ts::walk(tmp.path(), &|_| false, &semguard_cache::Inputs::new());
+    assert!(
+        walked.sources.contains(&"src/Card.astro".to_owned()),
+        "{:?}",
+        walked.sources
+    );
+    let imports = Imports::new(tmp.path());
+    let page_text = std::fs::read_to_string(tmp.path().join("src/page.ts")).unwrap();
+    let page_facts = extract(
+        &imports,
+        semguard_lang_ts::Extraction::default(),
+        "src/page.ts",
+        &page_text,
+    );
+    assert!(
+        page_facts.get("ts:resolved").iter().any(|row| matches!(
+            row.as_slice(),
+            [FactValue::Str(from), FactValue::Str(spec), FactValue::Str(to)]
+                if from.as_ref() == "src/page.ts"
+                    && spec.as_ref() == "./Card.astro"
+                    && to.as_ref() == "src/Card.astro"
+        )),
+        "{:?}",
+        page_facts.get("ts:resolved")
+    );
+
+    let facts = extract(
+        &imports,
+        semguard_lang_ts::Extraction {
+            syntax: semguard_lang_ts::Syntax::Wanted,
+        },
+        "src/Card.astro",
+        ASTRO_CARD,
+    );
+    assert_eq!(facts.get("ts:parse_error").len(), 0);
+    assert!(
+        facts.get("ts:resolved").iter().any(|row| matches!(
+            row.as_slice(),
+            [FactValue::Str(from), FactValue::Str(spec), FactValue::Str(to)]
+                if from.as_ref() == "src/Card.astro"
+                    && spec.as_ref() == "./util"
+                    && to.as_ref() == "src/util.ts"
+        )),
+        "{:?}",
+        facts.get("ts:resolved")
+    );
+
+    let mode_lines: Vec<i64> = facts
+        .get("ts:expr")
+        .iter()
+        .filter_map(|row| match row.as_slice() {
+            [_, _, FactValue::Str(kind), FactValue::Str(name), FactValue::Str(file), FactValue::Int(line)]
+                if kind.as_ref() == "member"
+                    && name.as_ref() == "MODE"
+                    && file.as_ref() == "src/Card.astro" =>
+            {
+                Some(*line)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(mode_lines, vec![3, 11]);
+
+    let mode_span = facts
+        .get("ts:expr")
+        .iter()
+        .find_map(|row| match row.as_slice() {
+            [FactValue::Str(id), _, FactValue::Str(kind), FactValue::Str(name), _, FactValue::Int(11)]
+                if kind.as_ref() == "member" && name.as_ref() == "MODE" =>
+            {
+                facts.get("ts:source_span").iter().find_map(|s| match s.as_slice() {
+                    [FactValue::Str(k), FactValue::Str(sid), FactValue::Int(start), FactValue::Int(end)]
+                        if k.as_ref() == "ts:expr" && sid == id =>
+                    {
+                        Some(usize::try_from(*start).unwrap()..usize::try_from(*end).unwrap())
+                    }
+                    _ => None,
+                })
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(&ASTRO_CARD[mode_span], "import.meta.env.MODE");
+}
+
+#[test]
+fn astro_component_separates_script_scopes_and_emits_astro_script() {
+    let tmp = project(&[
+        ("src/util.ts", "export function greet(x: string) { return x; }\n"),
+        ("src/Card.astro", ASTRO_CARD),
+    ]);
+    let imports = Imports::new(tmp.path());
+    let facts = extract(
+        &imports,
+        semguard_lang_ts::Extraction {
+            syntax: semguard_lang_ts::Syntax::Wanted,
+        },
+        "src/Card.astro",
+        ASTRO_CARD,
+    );
+
+    let bindings: Vec<(String, i64)> = facts
+        .get("ts:binding")
+        .iter()
+        .filter_map(|row| match row.as_slice() {
+            [FactValue::Str(id), _, _, FactValue::Str(name), _, FactValue::Int(line)]
+                if name.as_ref() == "mode" =>
+            {
+                Some((id.to_string(), *line))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bindings.len(), 2);
+    assert_ne!(bindings[0].0, bindings[1].0);
+    assert!(
+        !facts.get("ref").iter().any(|row| matches!(
+            row.as_slice(),
+            [_, FactValue::Str(to), _, _, FactValue::Int(11)] if to.as_ref() == "src/util.ts::greet"
+        )),
+        "frontmatter import should not resolve in client <script>: {:?}",
+        facts.get("ref")
+    );
+
+    let scripts: Vec<(String, i64, i64)> = facts
+        .get("astro:script")
+        .iter()
+        .filter_map(|row| match row.as_slice() {
+            [FactValue::Str(file), FactValue::Str(kind), FactValue::Int(start), FactValue::Int(end)]
+                if file.as_ref() == "src/Card.astro" =>
+            {
+                Some((kind.to_string(), *start, *end))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        scripts,
+        vec![
+            ("client".to_owned(), 9, 11),
+            ("frontmatter".to_owned(), 2, 3),
+            ("inline".to_owned(), 13, 14),
+        ]
+    );
+}
+
+#[test]
+fn method_call_sites_record_utf16_columns_after_non_ascii() {
+    let src = "function f(h: Headers) {\n  const café = \"🚀\"; return h.get('x');\n}\n";
+    let tmp = project(&[("src/a.ts", src)]);
+    let extracted = semguard_lang_ts::extract_file_with(
+        &Imports::new(tmp.path()),
+        semguard_lang_ts::Extraction::default(),
+        semguard_lang_ts::CoreGroups::all(),
+        "src/a.ts",
+        src,
+    );
+    let line = "  const café = \"🚀\"; return h.get('x');";
+    let expected_col = line[..line.find("get").unwrap()].encode_utf16().count();
+    assert_eq!(extracted.method_calls.len(), 1);
+    let site = &extracted.method_calls[0];
+    assert_eq!(site.from, "src/a.ts#f");
+    assert_eq!(site.name, "get");
+    assert_eq!(site.line, 2);
+    assert_eq!(site.column as usize, expected_col);
+    // UTF-8 byte offset would have been larger than UTF-16 code units.
+    assert!(line.find("get").unwrap() > expected_col);
+}
+
+#[test]
+fn malformed_astro_regions_surface_parse_errors() {
+    let broken_fm = "---\nconst x = ;\n---\n<p>hi</p>\n";
+    let tmp = project(&[("src/Broken.astro", broken_fm)]);
+    let facts = extract(
+        &Imports::new(tmp.path()),
+        semguard_lang_ts::Extraction::default(),
+        "src/Broken.astro",
+        broken_fm,
+    );
+    assert!(
+        facts.get("ts:parse_error").iter().any(|row| matches!(
+            row.as_slice(),
+            [FactValue::Str(file), FactValue::Int(2), _] if file.as_ref() == "src/Broken.astro"
+        )),
+        "{:?}",
+        facts.get("ts:parse_error")
+    );
+}

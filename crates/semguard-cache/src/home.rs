@@ -52,16 +52,31 @@ impl ServerMode {
 /// on `PATH`.
 #[must_use]
 pub fn rust_analyzer_from_env() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("SEMGUARD_RUST_ANALYZER") {
+    tool_from_env("SEMGUARD_RUST_ANALYZER", "rust-analyzer", &["rust-analyzer.exe"])
+}
+
+/// The `scip-typescript` to run for TypeScript type facts: `SEMGUARD_SCIP_TYPESCRIPT`,
+/// else a `scip-typescript` on `PATH`.
+#[must_use]
+pub fn scip_typescript_from_env() -> Option<PathBuf> {
+    tool_from_env(
+        "SEMGUARD_SCIP_TYPESCRIPT",
+        "scip-typescript",
+        &["scip-typescript.cmd", "scip-typescript.exe"],
+    )
+}
+
+fn tool_from_env(env_var: &str, unix_bin: &str, windows_bins: &[&str]) -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os(env_var) {
         return Some(PathBuf::from(path));
     }
-    let bin = if cfg!(windows) {
-        "rust-analyzer.exe"
+    let bins: &[&str] = if cfg!(windows) {
+        windows_bins
     } else {
-        "rust-analyzer"
+        &[unix_bin]
     };
     std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join(bin))
+        .flat_map(|dir| bins.iter().map(move |bin| dir.join(bin)))
         .find(|path| path.is_file())
 }
 

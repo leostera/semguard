@@ -93,6 +93,7 @@ pub(super) struct KeptStamp {
 pub(super) struct KeptSource {
     pub(super) stamp: KeptStamp,
     pub(super) facts: StoredFacts,
+    pub(super) method_calls: Vec<semguard_lang_ts::MethodCallSite>,
     pub(super) checked_set: u32,
     pub(super) answers: Vec<KeptAnswers>,
 }
@@ -105,6 +106,7 @@ impl KeptSource {
                 digest: self.stamp.digest,
             },
             facts: self.facts.clone(),
+            method_calls: self.method_calls.clone(),
             checked_set: self.checked_set,
             answers: self.answers.clone(),
         }
@@ -114,6 +116,7 @@ impl KeptSource {
         Self {
             stamp: self.stamp,
             facts: self.facts.clone(),
+            method_calls: self.method_calls.clone(),
             checked_set,
             answers,
         }

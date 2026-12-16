@@ -35,6 +35,8 @@ pub struct CheckParams {
     #[serde(default)]
     pub rust_analyzer: Option<PathBuf>,
     #[serde(default)]
+    pub scip_typescript: Option<PathBuf>,
+    #[serde(default)]
     pub form: Form,
     /// Send diagnostic batches before the final response, if running this check now.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

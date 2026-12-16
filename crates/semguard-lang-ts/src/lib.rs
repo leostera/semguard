@@ -2,6 +2,7 @@
 //! with oxc, so a changed file's facts are replaced without reading any other file.
 
 mod ast;
+mod astro;
 mod bindings;
 mod comments;
 mod cx;
@@ -24,9 +25,29 @@ mod walk;
 use semguard_graph::Relation;
 
 pub use derive::{Dep, cycles, directories};
-pub use extract::{extract, extract_with};
+pub use extract::{extract, extract_file_with, extract_with};
 pub use resolve::{Imports, Target};
 pub use walk::{SKIPPED, Walk, is_config, is_source, relative, walk};
+
+/// One TypeScript method call site, with its 1-based line and 0-based UTF-16 column where
+/// the method name starts (for matching against `scip-typescript` occurrences).
+#[derive(
+    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+pub struct MethodCallSite {
+    pub from: String,
+    pub name: String,
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+}
+
+/// Facts and method call sites extracted from one TypeScript/JavaScript/Vue/Astro file.
+#[derive(Debug)]
+pub struct ExtractedFile {
+    pub facts: semguard_graph::FactSet,
+    pub method_calls: Vec<MethodCallSite>,
+}
 
 /// The syntax facts (`syntax`): a file's expressions, bindings, functions, types and
 /// statements. They're many, and mean nothing outside their file, so they're extracted
@@ -123,7 +144,13 @@ const OF_A_FILE: &[&str] = &[
 /// may read it.
 #[must_use]
 pub fn of_a_file(relation: &str) -> bool {
-    relation.starts_with("ts:") || relation.starts_with("vue:") || OF_A_FILE.contains(&relation)
+    if relation == "ts:method_target" {
+        return false;
+    }
+    relation.starts_with("ts:")
+        || relation.starts_with("vue:")
+        || relation.starts_with("astro:")
+        || OF_A_FILE.contains(&relation)
 }
 
 /// Which subsets of a file's syntax facts to extract.
@@ -253,6 +280,7 @@ pub struct CoreGroups {
     pub references: bool,
     pub method_calls: bool,
     pub vue_tags: bool,
+    pub astro_scripts: bool,
 }
 
 impl CoreGroups {
@@ -266,6 +294,7 @@ impl CoreGroups {
             references: true,
             method_calls: true,
             vue_tags: true,
+            astro_scripts: true,
         }
     }
 
@@ -282,6 +311,7 @@ impl CoreGroups {
             references: false,
             method_calls: false,
             vue_tags: false,
+            astro_scripts: false,
         };
         for rel in relations {
             match rel {
@@ -291,7 +321,7 @@ impl CoreGroups {
                     g.imports = true;
                     g.declarations = true;
                 }
-                "ts:method_call" => {
+                "ts:method_call" | "ts:method_target" => {
                     g.method_calls = true;
                     g.declarations = true;
                 }
@@ -306,6 +336,7 @@ impl CoreGroups {
                     g.exports = true;
                 }
                 "vue:tag" => g.vue_tags = true,
+                "astro:script" => g.astro_scripts = true,
                 _ => {}
             }
         }
@@ -362,7 +393,7 @@ pub fn extractor_key() -> String {
 
 /// The extractor's name and version: facts extracted by another version are extracted
 /// again.
-pub const EXTRACTOR: (&str, u32) = ("typescript", 12);
+pub const EXTRACTOR: (&str, u32) = ("typescript", 13);
 
 /// The TypeScript relations. A file's syntax ([`SYNTAX`]) is extracted only for a rule
 /// that reads it.
@@ -670,5 +701,10 @@ pub const RELATIONS: &[Relation] = &[
         "vue:text",
         &["Id", "Text"],
         "The source text of leaf node `Id` (or an `ERROR` node) in a Vue `<template>`, trimmed of trailing whitespace, when it is on one line (up to 200 bytes).",
+    ),
+    Relation::new(
+        "astro:script",
+        &["File", "Kind", "StartLine", "EndLine"],
+        "Script region in an Astro component `File`: `Kind` is `frontmatter`, `client` (processed `<script>`), or `inline` (`<script is:inline>` or `define:vars`), spanning 1-based lines `StartLine`..=`EndLine`.",
     ),
 ];

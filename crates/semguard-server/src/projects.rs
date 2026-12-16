@@ -19,6 +19,13 @@ use crate::watch::{Change, Watcher};
 /// an agent writing a few files, is one change.
 const SETTLE: Duration = Duration::from_millis(50);
 
+/// External type indexers the client environment provides.
+#[derive(Debug, Clone, Default)]
+pub struct Tools {
+    pub rust_analyzer: Option<PathBuf>,
+    pub scip_typescript: Option<PathBuf>,
+}
+
 /// Every project the server has been asked to check, by root.
 pub struct Projects {
     home: Home,
@@ -34,6 +41,8 @@ struct Project {
     watcher: OnceLock<Option<Watcher>>,
     /// The rust-analyzer the last client to ask would run: the watcher's checks run it too.
     rust_analyzer: Mutex<Option<PathBuf>>,
+    /// The `scip-typescript` the last client to ask would run: the watcher's checks run it too.
+    scip_typescript: Mutex<Option<PathBuf>>,
     /// What its checks read and computed, kept for the next: one after an edit reads
     /// from disk only what changed (RFD0019).
     memory: Arc<Memories>,
@@ -175,7 +184,7 @@ impl Projects {
     pub fn check(
         &self,
         root: &Path,
-        rust_analyzer: Option<PathBuf>,
+        tools: Tools,
         form: Form,
         emit: Option<&OnViolations<'_>>,
     ) -> Result<Answered, CheckError> {
@@ -184,7 +193,8 @@ impl Projects {
                 .entry(root.to_path_buf())
                 .or_insert_with(|| Arc::new(Project::new(root))),
         );
-        *locked(&project.rust_analyzer) = rust_analyzer;
+        *locked(&project.rust_analyzer) = tools.rust_analyzer;
+        *locked(&project.scip_typescript) = tools.scip_typescript;
         let checked = project.check(&self.home, By::Client, Some(form), emit);
         if checked.is_ok() && project.watchable() {
             Project::watch(&project, &self.home);
@@ -228,6 +238,7 @@ impl Project {
             done: Condvar::new(),
             watcher: OnceLock::new(),
             rust_analyzer: Mutex::new(None),
+            scip_typescript: Mutex::new(None),
             memory: Arc::default(),
         }
     }
@@ -325,6 +336,9 @@ impl Project {
         project
             .rust_analyzer
             .clone_from(&locked(&self.rust_analyzer));
+        project
+            .scip_typescript
+            .clone_from(&locked(&self.scip_typescript));
         project.memory = Some(Arc::clone(&self.memory));
         project.check_with(&CacheMode::Home(home.clone()), inputs, emit)
     }

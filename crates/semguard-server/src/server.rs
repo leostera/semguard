@@ -215,10 +215,15 @@ impl Server {
                     }
                 };
                 let emit: Option<&OnViolations<'_>> = params.stream.then_some(&emit);
-                match self
-                    .projects
-                    .check(&params.root, params.rust_analyzer, params.form, emit)
-                {
+                match self.projects.check(
+                    &params.root,
+                    crate::projects::Tools {
+                        rust_analyzer: params.rust_analyzer,
+                        scip_typescript: params.scip_typescript,
+                    },
+                    params.form,
+                    emit,
+                ) {
                     Ok(answered) => Response::answering(id, &answered),
                     // The client checks in its own process, as if no server answered.
                     Err(CheckError::Serialize(err)) => {

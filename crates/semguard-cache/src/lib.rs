@@ -27,6 +27,7 @@ pub use dir::CacheDir;
 pub use files::{FileCache, Found, Inspected, Loaded, extractor_key};
 pub use home::{
     Home, ServerMode, color_allowed, github_step_summary, in_ci, rust_analyzer_from_env,
+    scip_typescript_from_env,
 };
 pub use inputs::{Inputs, Kind, Listing, Look};
 pub use later::flush;

@@ -63,7 +63,7 @@ pub(crate) fn scripts(text: &str) -> Vec<Script<'_>> {
             };
             let body = &text[open.end..close_start];
             if !body.trim().is_empty()
-                && let Some(source_type) = source_type(open.lang)
+                && let Some(source_type) = source_type_for_lang(open.lang)
             {
                 found.push(Script {
                     offset: u32::try_from(open.end).unwrap_or(u32::MAX),
@@ -88,7 +88,7 @@ struct OpenTag<'a> {
     lang: Option<&'a str>,
 }
 
-fn read_tag_name(text: &str, start: usize) -> Option<(&str, usize)> {
+pub(crate) fn read_tag_name(text: &str, start: usize) -> Option<(&str, usize)> {
     let bytes = text.as_bytes();
     if !bytes.get(start).is_some_and(u8::is_ascii_alphabetic) {
         return None;
@@ -193,7 +193,7 @@ fn parse_open_tag(text: &str, start: usize) -> Option<OpenTag<'_>> {
     None
 }
 
-fn find_close_tag(text: &str, from: usize, tag: &str) -> Option<(usize, usize)> {
+pub(crate) fn find_close_tag(text: &str, from: usize, tag: &str) -> Option<(usize, usize)> {
     let mut cursor = from;
     while let Some(rel) = text[cursor..].find("</") {
         let start = cursor + rel;
@@ -257,13 +257,13 @@ fn skip_template(text: &str, from: usize) -> usize {
     pos
 }
 
-fn skip_after(text: &str, from: usize, needle: &str) -> usize {
+pub(crate) fn skip_after(text: &str, from: usize, needle: &str) -> usize {
     text.get(from..)
         .and_then(|rest| rest.find(needle))
         .map_or(text.len(), |rel| from + rel + needle.len())
 }
 
-fn source_type(lang: Option<&str>) -> Option<SourceType> {
+pub(crate) fn source_type_for_lang(lang: Option<&str>) -> Option<SourceType> {
     let Some(lang) = lang else {
         return Some(SourceType::mjs());
     };

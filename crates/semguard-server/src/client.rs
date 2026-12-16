@@ -187,9 +187,11 @@ impl Client {
     ) -> Result<Result<T, CheckFailure>, CallError> {
         let root = std::path::absolute(root)?;
         let rust_analyzer = semguard_cache::rust_analyzer_from_env();
+        let scip_typescript = semguard_cache::scip_typescript_from_env();
         let call = Call::Check(CheckParams {
             root,
             rust_analyzer,
+            scip_typescript,
             form: T::FORM,
             stream: receive.is_some(),
         });
