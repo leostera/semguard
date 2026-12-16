@@ -195,8 +195,12 @@ The relations (\`semguard facts <relation>\` prints them; \`semguard query '<que
 - Language AST relations (\`<lang>:node\`, \`<lang>:parent\`, \`<lang>:text\`, \`<lang>:call\`,
   \`<lang>:comment\`, \`<lang>:lines\`, \`<lang>:params\`, etc.) — inspect with \`semguard facts\`
   or the \`semguard mcp\` server.
-- \`rust:method_target(From, Target, File, Line)\`: what a method call calls, by its receiver's
-  type. Naming it runs rust-analyzer (\`rustup component add rust-analyzer\`).
+- \`rust:method_target(From, Target, File, Line)\`: what a Rust method call calls, by its
+  receiver's type. Naming it runs rust-analyzer (\`rustup component add rust-analyzer\`).
+- \`ts:method_target(From, Target, File, Line)\`: what a TypeScript method call calls, by its
+  receiver's type. Naming it runs \`scip-typescript\` (\`npm i -D @sourcegraph/scip-typescript\`).
+- \`astro:script(File, Kind, StartLine, EndLine)\`: script regions in \`.astro\` components
+  (\`"frontmatter"\`, \`"client"\`, \`"inline"\`).
 
 A rule that names a relation that doesn't exist, or uses one with the wrong number of
 arguments, is an error \`semguard check\` explains, with the name it may mean. In
