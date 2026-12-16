@@ -157,9 +157,15 @@ function shell(opts: {
   ogTitle?: string;
   ogType?: 'website' | 'article';
   ogUrl: string;
+  ogImage?: string;
   description: string;
   body: string;
 }): string {
+  const ogTitle = esc(opts.ogTitle ?? opts.title);
+  const ogDesc = esc(opts.description);
+  const ogImageTags = opts.ogImage
+    ? `\n<meta property="og:image" content="${esc(opts.ogImage)}">\n<meta property="og:image:width" content="1200">\n<meta property="og:image:height" content="630">\n<meta name="twitter:card" content="summary_large_image">\n<meta name="twitter:title" content="${ogTitle}">\n<meta name="twitter:description" content="${ogDesc}">\n<meta name="twitter:image" content="${esc(opts.ogImage)}">`
+    : `\n<meta property="og:image" content="${SITE}/semguard.png">\n<meta name="twitter:card" content="summary">\n<meta name="twitter:title" content="${ogTitle}">\n<meta name="twitter:description" content="${ogDesc}">`;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -167,12 +173,11 @@ function shell(opts: {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#fbf8f4" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#161211" media="(prefers-color-scheme: dark)">
-<meta name="description" content="${esc(opts.description)}">
+<meta name="description" content="${ogDesc}">
 <meta property="og:type" content="${opts.ogType ?? 'website'}">
-<meta property="og:title" content="${esc(opts.ogTitle ?? opts.title)}">
-<meta property="og:description" content="${esc(opts.description)}">
-<meta property="og:url" content="${esc(opts.ogUrl)}">
-<meta property="og:image" content="${SITE}/semguard.png">
+<meta property="og:title" content="${ogTitle}">
+<meta property="og:description" content="${ogDesc}">
+<meta property="og:url" content="${esc(opts.ogUrl)}">${ogImageTags}
 <link rel="icon" type="image/png" href="/favicon.png">
 <link rel="stylesheet" href="/site.css">
 <link rel="stylesheet" href="/changelog.css">
@@ -272,6 +277,7 @@ export function changelogPost(
     ogTitle: `semguard ${post.version}: ${post.title}`,
     ogType: 'article',
     ogUrl: `${SITE}/changelog/${post.slug}`,
+    ogImage: post.ogImage,
     description: post.summary,
     body: `<article class="cl-post" aria-labelledby="post-title">
   <header class="cl-hero cl-hero-plain">

@@ -10,6 +10,7 @@ export const V0_6: ReleasePost = {
   title: 'Exact source spans, streaming errors, and verified agent turns',
   summary:
     'SemGuard 0.6.0 points diagnostics directly at matched source spans, honors .gitignore across nested subroots, publishes /install.md, and hardens Claude Code, Codex, OpenCode, and pi plugins so turns always settle cleanly.',
+  ogImage: 'https://semguard.leostera.dev/og/v0.6.png',
   intro: [
     'SemGuard 0.6.0 upgrades diagnostics from bare line numbers to exact source spans with underlined snippets, fixes `.gitignore` handling across nested directories and Rust targets, and introduces the two-Mac live-agent turn gate verifying that Claude Code, Codex, OpenCode, and pi all finish turns cleanly under cold, warm, busy, and cancelled checks.',
   ],

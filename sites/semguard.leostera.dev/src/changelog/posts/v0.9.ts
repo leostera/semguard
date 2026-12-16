@@ -10,6 +10,7 @@ export const V0_9: ReleasePost = {
   title: 'Mega-scale memory and speed, Vue SFCs, inline ignore policies, and platform npm packages',
   summary:
     'SemGuard 0.9.0 cuts peak RSS by up to 6.8× and runs up to 12.6× faster on mega-scale repositories like Linux v6.14, VS Code, and CPython, adds Vue single-file component support, project-wide inline ignore policies, exact per-query TypeScript spans, Claude Code subagent hooks, and native per-platform npm packages.',
+  ogImage: 'https://semguard.leostera.dev/og/v0.9.png',
   intro: [
     'SemGuard 0.9.0 is out. This release focuses on two things: making SemGuard hold bounded memory and stay fast on the largest real-world repositories (Linux kernel v6.14, VS Code, CPython, rust-analyzer), and closing every open gap reported by teams running it across TypeScript, Vue, Rust, and multi-agent workflows.',
     'All performance work preserves **exact finding parity to the single violation** — zero heuristics, zero approximations. Across the 60,372 C files in Linux v6.14, cold analysis drops from timing out past 5 minutes and 6.9+ GiB RSS down to **116.9 s at 2.29 GiB**, with cached checks in **2.50 s** and single-file edits in **2.17 s**. On VS Code (5,740 TypeScript files), cold checks drop **3.1×** to **6.96 s**, cached checks drop under a second (**999 ms**), and daemon cached checks answer in **66 ms**.',

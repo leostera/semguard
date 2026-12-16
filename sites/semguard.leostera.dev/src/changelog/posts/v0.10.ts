@@ -10,6 +10,7 @@ export const V0_10: ReleasePost = {
   title: 'SARIF 2.1.0 output for GitHub Code Scanning and CI, plus Spock 0.17',
   summary:
     'SemGuard 0.10.0 adds native SARIF 2.1.0 output (--format sarif), first-class SARIF generation in the leostera/semguard GitHub Action for GitHub Code Scanning, and upgrades the Spock frontend to spock_syntax 0.17.0.',
+  ogImage: 'https://semguard.leostera.dev/og/v0.10.png',
   intro: [
     'SemGuard 0.10.0 adds **`--format sarif`** — spec-compliant **SARIF 2.1.0** output ready for GitHub Code Scanning, GitLab SAST, and IDE SARIF viewers — alongside built-in `sarif:` support in the `leostera/semguard` GitHub Action and an upgrade of the Spock frontend to **Spock 0.17**.',
     'Every new finding now carries rule metadata (`tool.driver.rules`), exact line/column regions and snippets, and deterministic line-independent `partialFingerprints` so alerts stay deduplicated across commits even as lines shift.',

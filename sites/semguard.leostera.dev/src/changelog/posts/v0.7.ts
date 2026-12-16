@@ -10,6 +10,7 @@ export const V0_7: ReleasePost = {
   title: 'Complete file-and-rule warning groups',
   summary:
     'SemGuard 0.7.0 prints every warning grouped cleanly by file and rule after streamed errors, ensuring no warning location is hidden behind truncated summaries.',
+  ogImage: 'https://semguard.leostera.dev/og/v0.7.png',
   intro: [
     'SemGuard 0.7.0 refines human diagnostic output so every warning is printed cleanly, grouped by file and rule right after streamed errors. Agents and reviewers always see every matched location without losing sight of blocking errors first.',
   ],

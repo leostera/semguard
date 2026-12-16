@@ -10,6 +10,7 @@ export const V0_8: ReleasePost = {
   title: 'Datafox 0.9, JSONC configuration rules, and 15 runnable guardrail rubrics',
   summary:
     'SemGuard 0.8.0 upgrades the embedded Datalog engine to Datafox 0.9, carries full Linux reports over the background daemon, adds JSONC support for config policies like Wrangler files, and ships 15 verified playground rubrics plus /llms.txt.',
+  ogImage: 'https://semguard.leostera.dev/og/v0.8.png',
   intro: [
     'SemGuard 0.8.0 upgrades the embedded Datalog engine from Datafox 0.5 to **Datafox 0.9**, brings full-repository daemon reporting up to Linux-kernel scale, and teaches the JSON frontend to parse **JSONC** (JSON with comments and trailing commas) so rules can audit real-world configuration files like `wrangler.jsonc`.',
     'The website and browser playground also gain 15 runnable guardrail rubrics, refreshed WebAssembly bundles, and a plain-text `/llms.txt` index for coding agents.',

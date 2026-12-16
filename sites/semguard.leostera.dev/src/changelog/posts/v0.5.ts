@@ -10,6 +10,7 @@ export const V0_5: ReleasePost = {
   title: 'Streaming diagnostics and project-scoped plugin checks',
   summary:
     'SemGuard 0.5.0 streams human diagnostics as files finish checking, restricts agent plugins to opted-in repositories, and adopts major.minor release tags.',
+  ogImage: 'https://semguard.leostera.dev/og/v0.5.png',
   intro: [
     'SemGuard 0.5.0 begins streaming human-readable diagnostics as soon as the first file produces a finding rather than waiting for the whole project report, scopes agent plugins strictly to projects that have opted in via `semguard.toml` or `.semguard/rules/`, and switches GitHub release tags to concise `vX.Y` major.minor tags.',
   ],

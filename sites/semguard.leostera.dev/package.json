@@ -9,6 +9,7 @@
     "types": "cf workers types >/dev/null",
     "typecheck": "bun run build:ply && bun run types && tsc -p tsconfig.json && tsc -p tsconfig.client.json",
     "test": "bun run build:ply && bun test",
+    "og": "bun scripts/og.ts",
     "deploy": "bun run build:client && cf deploy"
   },
   "devDependencies": {
