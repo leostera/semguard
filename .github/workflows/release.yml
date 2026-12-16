@@ -1,33 +1,47 @@
-# A tag `v<version>` builds semguard for every supported platform, smoke-tests each
-# native binary, publishes archives + SHA-256 checksums to GitHub Releases, and stages
-# (and publishes, when NPM_TOKEN is set) the npm packages (`semguard`, platform
-# binaries, `opencode-semguard`, `pi-semguard`).
-name: release
+name: Release
 
 on:
   push:
-    tags:
-      - "v[0-9]+.[0-9]+"
-  workflow_dispatch:
-    inputs:
-      version:
-        description: "Version to stage/publish (defaults to Cargo.toml workspace version)"
-        required: false
-        type: string
-      publish_npm:
-        description: "Publish staged packages to npm (requires NPM_TOKEN secret)"
-        required: false
-        default: false
-        type: boolean
+    tags: ["v*"]
 
+# Main pushes only run CI. The local coordinator (`bun run release`) is the explicit release entrypoint.
 permissions:
-  contents: write
-  id-token: write
+  contents: read
+concurrency:
+  group: semguard-release
+  cancel-in-progress: false
+
+env:
+  RUSTUP_TOOLCHAIN: "1.100.1"
+  BUN_VERSION: "1.4.4"
 
 jobs:
+  source:
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Require exact clean integrated version source, annotated tag and guarded environment
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun .github/scripts/release-ci.ts preflight --tag "$GITHUB_REF_NAME" --source "$GITHUB_SHA"
+
   build:
+    needs: source
     name: Build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -35,166 +49,217 @@ jobs:
           - os: macos-15
             target: aarch64-apple-darwin
             bin: semguard
-            archive: tar.gz
-          - os: macos-15
+            arch: ARM64
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             bin: semguard
-            archive: tar.gz
+            arch: X64
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-musl
             bin: semguard
-            archive: tar.gz
+            arch: X64
             musl: true
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
             bin: semguard
-            archive: tar.gz
+            arch: ARM64
             musl: true
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             bin: semguard.exe
-            archive: zip
-
+            arch: X64
     steps:
-      - uses: actions/checkout@v5
-
-      - name: The tag is the crate's version
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        run: |
-          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
-          [ "$version" = "${GITHUB_REF_NAME#v}.0" ] ||
-            { echo "::error::tag $GITHUB_REF_NAME, but Cargo.toml says $version"; exit 1; }
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           targets: ${{ matrix.target }}
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-
+      - name: Require matching native runner
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+          ACTUAL_ARCH: ${{ runner.arch }}
+        run: test "$ACTUAL_ARCH" = "$EXPECTED_ARCH"
+      - name: Bootstrap checksum-pinned cargo-gc v0.2
+        run: bun .github/scripts/release-ci.ts bootstrap-gc
       - name: Install musl tools
         if: matrix.musl
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-
-      - name: Build semguard
+      - name: Build and run exact-version native binary
+        shell: bash
         env:
+          TARGET: ${{ matrix.target }}
+          BIN: ${{ matrix.bin }}
           CC_x86_64_unknown_linux_musl: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
-        run: cargo build --release --locked -p semguard --target ${{ matrix.target }}
-
-      - name: Smoke test native binary
-        if: matrix.target != 'x86_64-apple-darwin'
-        shell: bash
+          CARGO_PROFILE_RELEASE_DEBUG: "0"
         run: |
-          "./target/${{ matrix.target }}/release/${{ matrix.bin }}" --version
-          "./target/${{ matrix.target }}/release/${{ matrix.bin }}" check --no-cache --no-server --root .
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Stage npm package & release archive
+          cargo gc build --release --locked -p semguard --target "$TARGET"
+          bun .github/scripts/release-ci.ts binary-version --version "${GITHUB_REF_NAME#v}.0" --binary "./target/$TARGET/release/$BIN"
+          "./target/$TARGET/release/$BIN" check --no-cache --no-server --root .
+      - name: Stage platform npm package and release archive
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          BIN: ${{ matrix.bin }}
         run: |
-          VERSION="${{ inputs.version }}"
-          VERSION_ARGS=()
-          if [ -n "$VERSION" ]; then
-            VERSION_ARGS=(--version "$VERSION")
-          fi
-          node npm/scripts/stage.mjs \
-            --target "${{ matrix.target }}" \
-            --binary "target/${{ matrix.target }}/release/${{ matrix.bin }}" \
-            --out dist/npm \
-            "${VERSION_ARGS[@]}"
-
-          name="semguard-${{ matrix.target }}"
-          mkdir -p "dist/release" "$name"
-          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" README.md LICENSE "$name/"
-          if [ "${{ matrix.archive }}" = "zip" ]; then
-            7z a "dist/release/$name.zip" "$name"
-            (cd dist/release && sha256sum "$name.zip" > "$name.zip.sha256")
+          node npm/scripts/stage.mjs --target "$TARGET" --binary "target/$TARGET/release/$BIN" --out target/release-ci/npm
+          name="semguard-$TARGET"
+          mkdir -p target/release-ci/archives "$RUNNER_TEMP/$name"
+          cp "target/$TARGET/release/$BIN" README.md LICENSE "$RUNNER_TEMP/$name/"
+          if [[ "$TARGET" == *windows* ]]; then
+            (cd "$RUNNER_TEMP" && 7z a "$OLDPWD/target/release-ci/archives/$name.zip" "$name")
           else
-            tar -czf "dist/release/$name.tar.gz" "$name"
-            (cd dist/release && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
+            tar -czf "target/release-ci/archives/$name.tar.gz" -C "$RUNNER_TEMP" "$name"
           fi
-
       - uses: actions/upload-artifact@v4
         with:
           name: npm-${{ matrix.target }}
-          path: dist/npm
-
+          path: target/release-ci/npm
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
-          path: dist/release
+          path: target/release-ci/archives
+          if-no-files-found: error
 
-  publish:
-    name: Publish GitHub Release & npm
+  stage:
     needs: build
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v5
-
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
-          registry-url: "https://registry.npmjs.org"
-
+          node-version: "24"
+      - run: npm install --global npm@11.21.0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
+      - run: bun .github/scripts/release-ci.ts bootstrap-gc
       - uses: actions/download-artifact@v4
         with:
           pattern: npm-*
-          path: dist/npm
+          path: target/release-ci/npm
           merge-multiple: true
-
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
-          path: dist/release
+          path: target/release-ci/archives
           merge-multiple: true
-
-      - name: Stage main semguard & plugin npm packages
+      - name: Stage, test and pack npm packages from prepared source
+        shell: bash
         run: |
-          VERSION="${{ inputs.version }}"
-          VERSION_ARGS=()
-          if [ -n "$VERSION" ]; then
-            VERSION_ARGS=(--version "$VERSION")
-          fi
-          node npm/scripts/stage.mjs --main --out dist/npm "${VERSION_ARGS[@]}"
-          mkdir -p dist/npm/semguard/node_modules/@leostera
-          ln -s "$PWD/dist/npm/semguard-linux-x64" dist/npm/semguard/node_modules/@leostera/semguard-linux-x64
-          node dist/npm/semguard/bin/semguard --version
-          rm -rf dist/npm/semguard/node_modules
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: npm-all
-          path: dist/npm
-
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+          bun .github/scripts/release-ci.ts check-versions --version "${GITHUB_REF_NAME#v}.0"
+          node npm/scripts/stage.mjs --main --out target/release-ci/npm
+          mkdir -p target/release-ci/npm/semguard/node_modules/@leostera
+          ln -s "$PWD/target/release-ci/npm/semguard-linux-x64" target/release-ci/npm/semguard/node_modules/@leostera/semguard-linux-x64
+          actual="$(node target/release-ci/npm/semguard/bin/semguard --version)"
+          test "$actual" = "semguard ${GITHUB_REF_NAME#v}.0"
+          rm -rf target/release-ci/npm/semguard/node_modules
+          (cd packages/opencode-semguard && npm test)
+          (cd packages/pi-semguard && npm test)
+          mkdir -p target/release-ci/npm-tarballs
+          for dir in semguard-darwin-arm64 semguard-darwin-x64 semguard-linux-x64 semguard-linux-arm64 semguard-win32-x64 semguard opencode-semguard pi-semguard; do
+            tgz=$(npm pack "./target/release-ci/npm/$dir" --ignore-scripts --silent --pack-destination target/release-ci/npm-tarballs)
+            mv "target/release-ci/npm-tarballs/$tgz" "target/release-ci/npm-tarballs/$dir.tgz"
+          done
+      - name: Prepare and verify every Cargo package before OIDC credentials
+        run: cargo gc package --workspace --locked
+      - name: Freeze complete tested file inventory
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          cd dist/release
-          sha256sum semguard-*.tar.gz semguard-*.zip > SHA256SUMS.txt
-          gh release create "${GITHUB_REF_NAME}" * \
-            --repo "$GITHUB_REPOSITORY" --title "${GITHUB_REF_NAME}" --generate-notes --verify-tag
+        run: bun .github/scripts/release-ci.ts manifest --tag "$GITHUB_REF_NAME" --source "$GITHUB_SHA" --out target/release-ci/manifest.json
+      # Preserve this EXACT artifact name/content for the independent verifier.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-tested-tarballs
+          path: target/release-ci/npm-tarballs
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-tested
+          path: target/release-ci
+          if-no-files-found: error
 
-      - name: Publish packages to npm
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_npm
+  apply:
+    needs: stage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      actions: read
+      deployments: read
+    steps:
+      # The publishing checkout is main, still required to equal the immutable tag source.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Isolate Cargo/npm credentials before preparation
+        run: bun .github/scripts/release-ci.ts isolate-credentials
+      - run: npm install --global npm@11.21.0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
+      - run: bun .github/scripts/release-ci.ts bootstrap-gc
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-tested
+          path: target/release-ci
+      - name: Reconcile every provider before the first mutation
+        shell: bash
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: bun .github/scripts/release-ci.ts reconcile --manifest target/release-ci/manifest.json
+      - name: Warm and verify clean Cargo packages before short-lived credentials
         run: |
-          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
-            echo "NPM_TOKEN secret not set; skipping npm publish (download npm-all artifact to publish locally)."
-            exit 0
-          fi
-          for dir in dist/npm/semguard-*; do
-            (cd "$dir" && npm publish --access public --provenance)
-          done
-          (cd dist/npm/semguard && npm publish --access public --provenance)
-          (cd dist/npm/opencode-semguard && npm publish --access public --provenance)
-          (cd dist/npm/pi-semguard && npm publish --access public --provenance)
+          cargo gc package --workspace --locked
+          bun .github/scripts/release-ci.ts cargo-packages --manifest target/release-ci/manifest.json
+      # Token minted only after all build/stage/test checks. Action revokes on job exit.
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1
+        id: crates-auth
+      - name: Publish missing exact Cargo workspace packages in dependency order
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: bun .github/scripts/release-ci.ts apply --channel crates --manifest target/release-ci/manifest.json
+      - name: Publish tested npm packages with direct OIDC (no legacy-token fallback)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun .github/scripts/release-ci.ts apply --channel npm --manifest target/release-ci/manifest.json
+      - name: Publish GitHub release from a complete draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun .github/scripts/release-ci.ts apply --channel github --manifest target/release-ci/manifest.json
+      # Separate verify-release.yml runs only after this producer is completed.
