@@ -219,6 +219,7 @@ describe("reconcile and publish channels", () => {
         crates: Object.fromEntries(CRATES.map(name => [name, { path: `${OUTPUT}/crates/${name}-0.11.0.crate`, size: 12, sha256: DIGEST }])),
       });
       const published = new Set<string>();
+      const tarballReads = new Map<string, number>();
       const commands: string[][] = [];
       const io: Providers = {
         env: { ACTIONS_ID_TOKEN_REQUEST_TOKEN: "tok", ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc" },
@@ -232,7 +233,7 @@ describe("reconcile and publish channels", () => {
           }
           return { exitCode: 0, stdout: "" };
         },
-        read: async (url) => {
+        read: async (url, missing) => {
           for (const name of NPM) {
             if (url === npmDistTagsUrl(name)) {
               return new TextEncoder().encode(JSON.stringify({ latest: published.has(name) ? "0.11.0" : "0.8.0" }));
@@ -245,7 +246,13 @@ describe("reconcile and publish channels", () => {
                 dist: { tarball: npmTarballUrl(name, "0.11.0"), integrity: integrity(payloads.get(name)!) },
               }));
             }
-            if (url === npmTarballUrl(name, "0.11.0")) return payloads.get(name)!;
+            if (url === npmTarballUrl(name, "0.11.0")) {
+              // Simulate npm serving version metadata before the tarball CDN propagates.
+              const count = (tarballReads.get(name) ?? 0) + 1;
+              tarballReads.set(name, count);
+              if (count === 1 && missing) return null;
+              return payloads.get(name)!;
+            }
           }
           return null;
         },

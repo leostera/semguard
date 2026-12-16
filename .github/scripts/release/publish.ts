@@ -37,7 +37,13 @@ export const providers: Providers = {
 
 const API = `https://api.github.com/repos/${REPO}`;
 
-export async function npmState(manifest: Manifest, root: string, name: string, io: Providers): Promise<Decision> {
+export async function npmState(
+  manifest: Manifest,
+  root: string,
+  name: string,
+  io: Providers,
+  allowPendingTarball = false,
+): Promise<Decision> {
   const data = await jsonRemote(io.read, `https://registry.npmjs.org/${name}/${manifest.version}`, true);
   if (data === null) return "publish";
   const doc = object(data, "npm version");
@@ -48,7 +54,8 @@ export async function npmState(manifest: Manifest, root: string, name: string, i
       && dist.integrity === integrity(localFile(root, manifest.npm[name]!.path)),
     `npm metadata conflicts: ${name}`,
   );
-  const bytes = await io.read(url);
+  const bytes = await io.read(url, allowPendingTarball);
+  if (bytes === null && allowPendingTarball) return "publish";
   requireThat(bytes, "missing published npm tarball");
   return reconcileBytes(manifest.npm[name]!, { kind: "present", bytes }, hash);
 }
@@ -208,7 +215,7 @@ export async function publishNpm(manifest: Manifest, root: string, io: Providers
         ["npm", "publish", manifest.npm[name]!.path, "--ignore-scripts", "--access", "public", "--provenance", "--registry=https://registry.npmjs.org/"],
         noOtherCredentials,
       );
-      await pollVerified(() => npmState(manifest, root, name, io), io);
+      await pollVerified(() => npmState(manifest, root, name, io, true), io);
     }
     if (await npmLatest(manifest, name, io) === "advance") {
       await io.run(
