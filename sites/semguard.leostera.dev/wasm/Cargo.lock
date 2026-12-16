@@ -1663,7 +1663,7 @@ checksum = "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813"
 
 [[package]]
 name = "semguard-cache"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "blake3",
  "ignore",
@@ -1676,7 +1676,7 @@ dependencies = [
 
 [[package]]
 name = "semguard-check"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "datafox",
  "globset",
@@ -1701,7 +1701,7 @@ dependencies = [
 
 [[package]]
 name = "semguard-graph"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "rustc-hash",
  "serde",
@@ -1709,7 +1709,7 @@ dependencies = [
 
 [[package]]
 name = "semguard-lang"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "datafox",
  "memchr",
@@ -1724,7 +1724,7 @@ dependencies = [
 
 [[package]]
 name = "semguard-lang-csharp"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "rustc-hash",
  "semguard-graph",
@@ -1735,7 +1735,7 @@ dependencies = [
 
 [[package]]
 name = "semguard-lang-python"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "datafox",
  "ruff_python_ast",
@@ -1748,7 +1748,7 @@ dependencies = [
 
 [[package]]
 name = "semguard-lang-rust"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "datafox",
  "glob",
@@ -1767,7 +1767,7 @@ dependencies = [
 
 [[package]]
 name = "semguard-lang-swift"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "rustc-hash",
  "semguard-graph",
@@ -1778,7 +1778,7 @@ dependencies = [
 
 [[package]]
 name = "semguard-lang-ts"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "arborium-vue",
  "ignore",
@@ -1799,7 +1799,7 @@ dependencies = [
 
 [[package]]
 name = "semguard-langs"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "arborium-dart",
  "arborium-rescript",
@@ -1849,7 +1849,7 @@ dependencies = [
 
 [[package]]
 name = "semguard-scip"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "protobuf",
  "scip",
@@ -1861,7 +1861,7 @@ dependencies = [
 
 [[package]]
 name = "semguard-wasm"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "rayon",
  "semguard-cache",

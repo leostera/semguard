@@ -1,6 +1,6 @@
 {
   "name": "semguard",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Faster semantic lints for every agent turn — whole-program Datalog rules over your codebase.",
   "license": "MIT",
   "repository": {
@@ -28,11 +28,11 @@
     "LICENSE"
   ],
   "optionalDependencies": {
-    "@leostera/semguard-darwin-arm64": "0.10.0",
-    "@leostera/semguard-darwin-x64": "0.10.0",
-    "@leostera/semguard-linux-x64": "0.10.0",
-    "@leostera/semguard-linux-arm64": "0.10.0",
-    "@leostera/semguard-win32-x64": "0.10.0"
+    "@leostera/semguard-darwin-arm64": "0.11.0",
+    "@leostera/semguard-darwin-x64": "0.11.0",
+    "@leostera/semguard-linux-x64": "0.11.0",
+    "@leostera/semguard-linux-arm64": "0.11.0",
+    "@leostera/semguard-win32-x64": "0.11.0"
   },
   "engines": {
     "node": ">=18"

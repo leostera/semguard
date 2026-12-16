@@ -122,7 +122,7 @@ fail it:
 
 ```yaml
 - uses: actions/checkout@v5
-- uses: leostera/semguard@v0.10
+- uses: leostera/semguard@v0.11
 ```
 
 To publish findings to the GitHub **Security → Code scanning** tab as
@@ -136,7 +136,7 @@ permissions:
 
 steps:
   - uses: actions/checkout@v5
-  - uses: leostera/semguard@v0.10
+  - uses: leostera/semguard@v0.11
     with:
       sarif: semguard.sarif
   - if: always()

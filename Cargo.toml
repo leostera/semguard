@@ -4,25 +4,25 @@ members = ["crates/*"]
 
 [workspace.package]
 edition = "2024"
-version = "0.10.0"
+version = "0.11.0"
 license = "MIT"
 publish = true
 repository = "https://github.com/leostera/semguard"
 
 [workspace.dependencies]
-semguard-cache = { version = "0.10.0", path = "crates/semguard-cache" }
-semguard-check = { version = "0.10.0", path = "crates/semguard-check", default-features = false }
-semguard-fsevents = { version = "0.10.0", path = "crates/semguard-fsevents" }
-semguard-graph = { version = "0.10.0", path = "crates/semguard-graph" }
-semguard-lang = { version = "0.10.0", path = "crates/semguard-lang" }
-semguard-lang-csharp = { version = "0.10.0", path = "crates/semguard-lang-csharp" }
-semguard-lang-python = { version = "0.10.0", path = "crates/semguard-lang-python" }
-semguard-lang-rust = { version = "0.10.0", path = "crates/semguard-lang-rust" }
-semguard-lang-swift = { version = "0.10.0", path = "crates/semguard-lang-swift" }
-semguard-lang-ts = { version = "0.10.0", path = "crates/semguard-lang-ts" }
-semguard-langs = { version = "0.10.0", path = "crates/semguard-langs" }
-semguard-scip = { version = "0.10.0", path = "crates/semguard-scip" }
-semguard-server = { version = "0.10.0", path = "crates/semguard-server" }
+semguard-cache = { version = "0.11.0", path = "crates/semguard-cache" }
+semguard-check = { version = "0.11.0", path = "crates/semguard-check", default-features = false }
+semguard-fsevents = { version = "0.11.0", path = "crates/semguard-fsevents" }
+semguard-graph = { version = "0.11.0", path = "crates/semguard-graph" }
+semguard-lang = { version = "0.11.0", path = "crates/semguard-lang" }
+semguard-lang-csharp = { version = "0.11.0", path = "crates/semguard-lang-csharp" }
+semguard-lang-python = { version = "0.11.0", path = "crates/semguard-lang-python" }
+semguard-lang-rust = { version = "0.11.0", path = "crates/semguard-lang-rust" }
+semguard-lang-swift = { version = "0.11.0", path = "crates/semguard-lang-swift" }
+semguard-lang-ts = { version = "0.11.0", path = "crates/semguard-lang-ts" }
+semguard-langs = { version = "0.11.0", path = "crates/semguard-langs" }
+semguard-scip = { version = "0.11.0", path = "crates/semguard-scip" }
+semguard-server = { version = "0.11.0", path = "crates/semguard-server" }
 blake3 = "1"
 clap = { version = "4", features = ["derive"] }
 datafox = "0.9"
